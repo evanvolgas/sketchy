@@ -58,9 +58,22 @@ Write a private draft and seal its revision. Audit that revision with Sketchy. K
 | **Hold** | A required check is missing | Collect evidence and retry |
 | **Reject** | Three payments have no matching order | Investigate and correct the draft |
 
+To see why a two-table release is blocked, run `target/release/sketchy brief < examples/wap/release.json`. The first page separates three unmatched payments from an advisory price shift. [Inspect the evidence](docs/release.md) or give an agent read-only access to that snapshot over MCP.
+
 Only a passing `sketchy gate` exits zero. For MCP, HTTP and `sketchy call`, inspect the returned `verdict`. [Run all three cases](examples/README.md#try-all-three-verdicts).
 
 A blocked draft can be fixed before readers are affected. [Preview alerts](examples/README.md#decide-when-to-interrupt-someone) to see when an owner notice, page or resolution would go out. Sketchy sends no messages.
+
+## What can catch a silent error?
+
+| Symptom | What to try |
+|---|---|
+| Totals look right but records have the wrong owners | [Reconcile by key](docs/release.md#reconcile-by-key) against a separate ledger |
+| One payment method disappeared from a subtotal | [Learn row relationships](docs/diagnostics.md#did-the-payment-methods-add-up) and inspect exceptions |
+| Orders and units look normal separately but diverge | [Score them together with PCA](docs/diagnostics.md#do-ordinary-numbers-look-unusual-together) |
+| An encoder repeats the same vector | [Compare embedding summaries](docs/diagnostics.md#did-embeddings-collapse) |
+
+Learned relationships, PCA and embedding drift are investigation tools. Require explicit checks for facts that must hold.
 
 ## Connect a pipeline or agent
 
@@ -75,6 +88,6 @@ Run `target/release/sketchy mcp` over stdio or `target/release/sketchy serve 707
 
 ## Roadmap
 
-Next priorities are a packaged dbt job step, audits tied to immutable warehouse snapshots, and live Snowflake and BigQuery validation. Longer term, we want to measure misses and interruptions on real incidents, integrate broker acknowledgements and add opt-in delivery with acknowledgements.
+Next priorities are a packaged dbt job step, independently verified warehouse snapshots and live Snowflake and BigQuery validation. Longer term, we want to measure misses and interruptions on real incidents, integrate broker acknowledgements and add opt-in delivery with acknowledgements.
 
 For development, run `cargo test --locked --all-targets` and `cargo clippy --locked --all-targets -- -D warnings`.

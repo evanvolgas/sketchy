@@ -37,6 +37,8 @@ For a pipeline, use `gate` to stop on any non-pass. This [two-table release](wap
 
 Run the [dbt and PostgreSQL rehearsal](../integrations/pilot/README.md) to see the old data stay visible until a correction passes.
 
+[Review the release](../docs/release.md) to see which checks share an upstream input and how to catch a customer swap with warehouse SQL. [Diagnose subtler changes](../docs/diagnostics.md) with row relationships, PCA, embeddings and one combined review.
+
 ## Measure price drift
 
 ```sh

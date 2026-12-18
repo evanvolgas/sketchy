@@ -1,0 +1,90 @@
+# Which change did we miss?
+
+A distribution can look fine while the data is wrong. These examples use Rust, `jq` and made-up data. All the results on this page are **advisory**. They never block a draft, update a baseline or page an owner.
+
+Run the blocks in one shell from the repository root.
+
+```sh
+cargo build --locked --release
+sk=./target/release/sketchy
+```
+
+## Did the payment methods add up?
+
+A $56 order shows $26 on a card. A job dropped the $30 gift card. The total is still $56.
+
+```sh
+jq -n '{
+  history: [range(80) as $i |
+    {card: ($i%17), gift: ($i%11), coupon: ($i%5), bank: ($i%7)} |
+    . + {total: (.card + .gift + .coupon + .bank)}],
+  current: [{card:26, gift:0, coupon:0, bank:0, total:56}]
+}' | "$sk" call relationships |
+  jq '{status, affected_rows, broken: [.suggestions[] | select(.violations > 0)]}'
+```
+
+Expect one affected row. Read the last column of a sum or product as the result. Here the draft broke `bank + card + coupon + gift = total`. The response gives row offsets starting at zero, without returning cell values.
+
+Sketchy proposes rules on the first half of trusted history and tries to disprove them on the second half. Candidates include sums of two to four terms, products of two, ordering, paired nulls and repeated category mappings. Use integer units such as cents. Supply 64–8,192 ordered history rows and 1–8,192 draft rows with the same 2–16 columns, at most 131,072 cells altogether. Use the CLI for sensitive inputs.
+
+An unseen mapping key gives no support for that direction. Another rule may still flag the row. Check `incomplete` and `unsupported` even on a review. `offset` and `limit` page the suggestions, with broken rules first. Review a rule with its owner before making it a required check. Swapping two equally priced orders can satisfy every arithmetic rule. [Compare their keys](release.md#reconcile-by-key) when assignments matter.
+
+## Do ordinary numbers look unusual together?
+
+Suppose orders range from 90 to 110 and units from 180 to 220. A day with 100 orders and 180 units is within both ranges. It is unusual if each order normally contains two units.
+
+```sh
+jq -n '{
+  series: "retail",
+  history: [range(80) as $t | (90 + $t%21) as $n |
+    {tick:$t, values:{orders:$n, units:(2*$n)}}]
+}' | "$sk" call pca_fit |
+  jq -e 'select(.status=="shadow") | {series, model, windows:[
+    {tick:80, values:{orders:100, units:200}},
+    {tick:81, values:{orders:100, units:180}}
+  ]}' | "$sk" call pca_score |
+  jq -c '.decisions[] | {tick, status, p_value, dominant}'
+```
+
+The first day is `within_limits`. The second requests `review`. Principal component analysis (PCA) learns directions in which measurements usually move together. Sketchy checks travel along those directions and departures from them. If many directions matter, the automatic model also checks individual extremes. Contributions can point to related measurements. They cannot identify the cause.
+
+Use 2–32 aligned measurements over 80–4,096 consecutive trusted windows. The first half fits the model. The next quarter sets a cutoff from observed scores. The final quarter reports how often it would have flagged. An `insufficient` fit returns blockers and no model. Keep the returned model intact. Score only later windows in the same units, in small batches for MCP and HTTP.
+
+**Rates depend on sample size.** Ten purchases out of 100 and 1,000 out of 10,000 both give 10%. The first rate is noisier. To separate known conditions, set `context` on every history row and select a matching top-level `context` on `pca_fit`. Use that same label on future rows. Choose labels before inspecting scores, verify both ends of any size band and monitor volume separately. The caller owns the labels. The model does no automatic seasonal adjustment.
+
+## Did embeddings collapse?
+
+The four reference vectors point in different directions. The draft repeats the same unit vector four times. Their lengths never change.
+
+```sh
+fit=$(echo '{"space":{"model":"demo-v1","preprocessing":"unit-v1","dimensions":2},
+  "vectors":[[1,0],[0,1],[-1,0],[0,-1]]}' | "$sk" call embedding_fit)
+draft=$(echo "$fit" | jq '{layout, space:.layout.space,
+  vectors:[[1,0],[1,0],[1,0],[1,0]]}' | "$sk" call embedding_profile)
+jq -n --argjson f "$fit" --argjson d "$draft" \
+  '{layout:$f.layout, reference:$f.reference, current:$d}' |
+  "$sk" call embedding_compare | jq '{direction_support, scores, context}'
+```
+
+Expect `norm_ks` of 0 and `centroid_l2` of 1. Sketchy counts zero vectors, bins lengths and projects unit vectors onto 32 seeded directions by default. It also measures concentration and how often pairs fall in the same bins. All-zero or nearly empty batches can make directional scores unavailable. Check `direction_support` before interpreting the result. If zero vectors are forbidden, enforce that independently.
+
+For larger inputs keep one numeric array per JSONL line. Use `sketchy embedding-fit OPTIONS.json FILE.jsonl` and `sketchy embedding-profile OPTIONS.json < FILE.jsonl`. Options are the corresponding tool arguments without `vectors`. Fitting samples a bounded reservoir for bin boundaries, then rereads the same file to count the full reference. Profiling needs one pass. To merge partitions, give each input a unique `shard_id` and submit `layout`, `space`, `shards` and `disjoint:true` to `embedding_profile`. Verify non-overlap in the source.
+
+Keep the same encoder revision and preprocessing. A fixed projection bank can miss changes inside bins, in unmeasured directions or in how projected values move together. A second seed may expose some misses. Unordered summaries cannot detect reassignment to different IDs. Protect summaries as well as raw vectors, especially for small groups.
+
+## How many measurements should trigger one review?
+
+```sh
+jq -n '{
+  history:[range(39) as $t | {tick:$t, context:"weekday",
+    scores:{norm_ks:($t%7/100), centroid_l2:($t%11/100)}}],
+  current:{tick:39, context:"weekday", scores:{norm_ks:0, centroid_l2:1}}
+}' | "$sk" call drift_panel |
+  jq '{status, p_value, matched_ticks, drivers}'
+```
+
+Expect one review at `p_value: 0.025`. The panel ranks each measurement against matching windows including the current one. It looks for a single spike and for several unusual readings together. It ranks the combined choice again so both ways of triggering a review count toward a single test. The drivers help investigation. They do not each receive a separate verdict.
+
+Supply the same preselected, larger-is-worse measurements each time. For embeddings, use `scores` and `context` from each real comparison with the same reference. The context binds the layout, reference and current row count. A missing score in the matching group, fewer than 19 clean matches or too few matches for the requested level gives `abstain`. Treat this as missing evidence. Ties can limit resolution even with plenty of history.
+
+Both PCA and the panel default to an experimental `alpha` of 0.05. The rank is a measure of unusualness under comparable, exchangeable clean windows. **A p-value of 0.025 does not mean a 97.5% chance of bad data.** A 1% level needs at least 99 calibration observations. Repeated tests, changing regimes and correlations over time can produce bursts of reviews. [Replay the interruption policy](../examples/README.md#decide-when-to-interrupt-someone) and audit a sample of quiet windows too.

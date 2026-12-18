@@ -22,6 +22,14 @@ A sale can shift the entire price distribution. Two swapped prices can leave it 
 
 No. For numeric values, it counts how many fall below each configured boundary and reports the largest difference in shares. For categories, it compares the shares across groups. Nulls and invalid values are counted separately. Select boundaries using a trusted reference, then keep them fixed across both windows.
 
+## Does it learn how fields move together?
+
+Yes. [PCA](diagnostics.md#do-ordinary-numbers-look-unusual-together) fits numeric summaries from comparable historical windows. You choose how rare an observation must be to request review. For exact row rules, `relationships` looks for patterns such as four payment methods adding to a total. An owner decides which suggestions become requirements. Neither method can infer whether the underlying records were assigned to the right person.
+
+## Can it monitor embeddings?
+
+Yes. [Embedding summaries](diagnostics.md#did-embeddings-collapse) compare lengths and directions on a fixed layout. Use `drift_panel` to combine scores into one review against similar clean windows. Check for zero vectors, changes in encoder versions and duplicate IDs separately. A quiet distribution cannot establish retrieval quality.
+
 ## Is it approximate? How much data moves?
 
 The counts are exact for the rows supplied. A histogram loses detail inside a bucket. [Shape checks](../examples/README.md#find-a-change-hidden-inside-a-bucket) bound how large a hidden change could be and suggest where to count again. Those bounds describe the observed rows. They do not measure sampling uncertainty.
@@ -53,6 +61,10 @@ Sketchy sends no notifications. The optional [SQLite journal](api.md#alert-journ
 ## Can I publish if dbt passed or the API returned HTTP 200?
 
 A successful dbt run covers the tests and data it saw. A successful API response means the calculation finished. Require a passing audit for the exact sealed draft. Stop on missing evidence, an error, a hold or a rejection. The [publisher](../integrations/postgres/README.md) must recheck the approved policy, draft identity and current base atomically. A changed draft needs a new audit.
+
+## Does a receipt prove who approved the release?
+
+No. The [release fingerprint](release.md#is-the-check-independent) lets you check whether a replay reproduces the evidence you retained. Your job must authenticate and protect the original. The [PostgreSQL example](../integrations/postgres/README.md#who-approved-the-release) also records the four database logins involved and requires them to differ at publication. Shared credentials and administrator access remain trust boundaries.
 
 ## Is this a database plugin? Can it monitor Kafka continuously?
 

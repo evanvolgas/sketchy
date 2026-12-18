@@ -25,6 +25,8 @@ Configure a client to launch `sketchy mcp`. Replace the path with the absolute p
 }
 ```
 
+Set `SKETCHY_RELEASE` to an absolute path to a trusted multi-output release **request** before starting either server to enable [a compact read-only snapshot](release.md#let-an-agent-inspect-a-fixed-snapshot). Ask the agent to call `release_brief` with `{}` and explain the first blocker. The file stays local. Reasons, identifiers and warnings can reach the client.
+
 Use `tools/list` to discover input schemas. Try asking your agent to run `shape_check` with the contents of [shape.json](../examples/shape.json) and explain why an identical histogram could hide a change. Supply the JSON itself. The server cannot open the file.
 
 The [Rust SDK](https://github.com/modelcontextprotocol/rust-sdk) handles the protocol. The server reserves stdout for JSON-RPC. Check `isError` before reading `structuredContent`. The text output repeats the result. Unknown tools and invalid cursors produce protocol errors. Invalid arguments produce [tool errors](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling).
@@ -65,21 +67,31 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `shadow_trial` | `current` and `candidate` each with `policy` and `reference`, shared `windows` and `feedback` | [Compare frozen fits](learning.md#would-a-refit-hide-a-failure) on reviewed data. Reports changed detections, missed incidents grouped by cause, clean time, costs and both next references. |
 | `sql_history` | `plan`, `series`, `layout`, `first`, `last`, optionally `plan_id`, `rows`, `complete` | [Grouped SQL or validated input for learning](#warehouse-history). |
 | `dbt_review` | `policy`, `manifest`, `run_results`, `exit_code` | [Artifact review](../integrations/dbt/README.md) for small, approved PostgreSQL dbt Core builds. Prefer `dbt-check` locally to avoid sending private SQL. |
-| `route_backtest` | Schedule, observations, candidates, labels, costs and budgets | [Costs, missed incidents, coverage and selection](../examples/attention.json). An incomplete review prevents selection. |
+| `route_backtest` | Schedule with optional `scope`, observations, candidates, labels, costs and budgets | [Costs, missed incidents, coverage and selection](../examples/attention.json). An incomplete review prevents selection. |
 | `watch_history` | `name`, optional inclusive `first` and `last`, optional `incidents` and `compare_to` | [Stored shadow decisions](#shadow-history) and optional review across batches. Requires server configuration. |
 | `journal_history` | `name`, optional `after_tick`, `limit`, `all_ticks` | Only when [configured at startup](#alert-journal). Returns proposed transitions and current state. |
-| `release_observation` | scheduled `dataset`, `scope`, `tick`, `receipt`, optional `visible`, `incident`, `impact_confirmed` | [Match the current head](#alert-journal) and produce one routing observation. |
-| `alert_preview` | `owner`, `dataset`, `last_good_tick`, `warn_after_ticks`, `page_after_ticks`, `observations` | [Dry-run timeline](../examples/alerts.json). One owner notice, page and resolution per episode at most by default. An independent impact generation can cause an additional page. |
+| `release_observation` | scheduled `dataset`, `scope`, `tick`, `receipt`, optional `approved_policy_digest`, `visible`, `monitor` or `incident`, `impact_confirmed` | [Match the current head](#alert-journal) and produce one routing observation. |
+| `alert_preview` | `owner`, `dataset`, optional `scope`, `last_good_tick`, `warn_after_ticks`, `page_after_ticks`, `observations` | [Dry-run timeline](../examples/alerts.json). One owner notice, page and resolution per episode at most by default. An independent impact generation can cause an additional page. |
 | `shape_check` | `threshold`, `min_rows`, `original`, optional `refined` | [Bounds on the full numeric distribution gap](../examples/shape.json), with optional reconciliation of a finer recount. Each pair contains `reference` and `current` windows. |
 | `audit` | `revision`, `contract`, `tick`, `expected_rows`, `checks`, `profiles` | [Single-scope WAP decision](../examples/wap/audit.json) and evidence. |
 | `audit_release` | `base_commit`, `candidate_commit`, `manifest`, `outputs`, `limits`, `checks` | One decision across all outputs and cross-table checks. |
+| `release_brief` | Optional `output`, `offset`, `limit`, `receipt_digest` | [First blockers and counts](release.md). Only when configured at startup. CLI equivalent is `sketchy brief [QUERY.json] < release.json`. |
+| `investigate_release` | `release`, original `receipt_digest`, `parents`, optional `references` | [Reproduce and challenge](release.md#is-the-check-independent) the multi-output decision. At most 128 declared nodes, 512 dependencies and 128 named comparisons. |
 | `recheck` | `audit`, `audit_id`, `current` | Recompute the result and check publisher-supplied identity. Always enforce eligibility again at commit. |
 | `mix` | `reference`, `current`, `min_trials` | Rate decomposition by group, composition, and unsupported contribution. |
+| `relationships` | `history`, `current`, optional `offset`, `limit` | [Exact patterns in trusted rows](diagnostics.md#did-the-payment-methods-add-up), draft exceptions and unsupported counts. |
+| `pca_fit` | `series`, `history`, optional `context`, `alpha`, `components` | [Frozen multivariate model](diagnostics.md#do-ordinary-numbers-look-unusual-together) and holdout results or blockers. |
+| `pca_score` | `series`, `model`, `windows` | Later scores, unusual combinations and feature contributions. No model updates. |
+| `embedding_fit` | `space`, `vectors`, optional `projections`, `bins`, `seed`, `shard_id` | [Fixed layout and reference](diagnostics.md#did-embeddings-collapse). Use local JSONL for large or sensitive inputs. |
+| `embedding_profile` | `layout`, `space`, either `vectors` with optional `shard_id` or `shards` with `disjoint:true` | Counts and direction summaries, with unique IDs required for merging. |
+| `embedding_compare` | `layout`, `reference`, `current` | Check `direction_support`. Use `scores` and `context` to build matched panel observations. |
+| `drift_panel` | `history`, `current` with tick, named scores and optional context, optional `alpha` | [One global advisory](diagnostics.md#how-many-measurements-should-trigger-one-review) for a fixed set of measures. Check `status` for abstention. |
 | `joint` | `rows`, `columns`, `reference`, `current` | Dependence change between fields from two complete paired count tables. |
 | `gradual` | `policy`, `windows`, `signal`, `direction`, `allowance`, `threshold`, `lookback` | Directional cumulative change for supported consecutive measurements. |
 | `describe` | `column`, inline `csv` | Numeric reference quantiles, invalid and null counts, suggested fixed layout and histogram. Nearest ranks use finite observations only. This operation sorts the sample in memory. |
 | `profile` | `policy`, `tick`, inline `csv` with header | One window. Submit only a complete file. Empty fields count as null. |
 | `sql_plan` | `policy`, `tick`, `plan` | A `sql` string for one aggregate query. Review its scope and run it with a separate read-only job. |
+| `sql_reconcile` | `candidate`, `reference`, `keys`, `fields`, `tick`, `expected_rows`, optionally `plan_id`, `row`, `complete` | [Generate SQL or decode counts](release.md#reconcile-by-key) for keyed disagreements without returning raw records. |
 | `sql_batch` | `policies`, `tick`, `plan`, optionally `row`, `complete` and original `plan_id` | One SQL statement with a plan ID, or a `windows` array if given the returned row. First count is the shared total, followed by nulls, invalids and bins for each policy in order. |
 | `decode` | `policy`, `tick`, `plan`, `row`, `complete` | A window. Pass counts in query order including the independent total. Assert completeness only after confirming finality. |
 | `compare` | `policy`, `reference`, `current` | Evidence for two complete compatible windows. A shift has no inherent severity. |
@@ -124,7 +136,9 @@ echo '{"name":"orders.hourly"}' | target/release/sketchy journal read "$db"
 
 Set `SKETCHY_JOURNAL` to the absolute path of an existing journal when launching MCP or HTTP to enable read-only `journal_history`. The job owns the schedule and writes. Use a distinct schedule name per dataset, scope and policy. Provide one observation per scheduled close, including missing jobs. A conflicting retry fails. Follow `after_tick` while `more` is true.
 
-Use `release_observation` to match an audit with the publisher's current visible revision. Provide the expected dataset, scope and tick independently. Omit `visible` if the draft has not been published. Recovery also requires explicit healthy monitor and reader checks. Under the default policy, a single confirmed healthy close clears the episode. Set `recovery_ticks` to require a longer streak. This can merge unrelated incidents.
+Use `release_observation` to match an audit with the publisher's current visible revision. Provide the expected dataset, scope and tick independently. Omit `visible` if the draft has not been published. Pin the independently approved policy with `approved_policy_digest`. Preserve the returned `release` object and pass the same top-level `scope` to the preview, backtest or journal. A scoped recovery needs a matching identity, advancing visible generation and explicit healthy monitor and reader checks. Use a fresh committed read from the publisher. A stale snapshot can look internally consistent. A checksum detects accidental changes only.
+
+Pass the complete same-tick decision from `replay` or `shadow` as `monitor`. The first breach, an incomplete window or missing support cannot prove recovery. Alternatively provide an independently verified `incident` flag. Unscoped raw observations use `caller_managed` mode and leave all identity and health checks to the caller. Under the default policy, a single confirmed healthy close clears the episode. Set `recovery_ticks` to require a longer streak. This can merge unrelated incidents.
 
 Supply `impact_generation` only for independently confirmed reader harm. Repeat the same positive number for reports of the same incident and increase it for distinct new harm. A fresh number can trigger another page during the open episode. A job attempt ID would overcount incidents.
 
