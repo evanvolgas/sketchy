@@ -27,6 +27,7 @@ sketchy pg-policy JOB.json [POLICY.json]
 sketchy pg-audit JOB.json [POLICY.json TARGET_DIR EXIT_CODE]
 sketchy dbt-check POLICY.json TARGET_DIR EXIT_CODE
 sketchy gate [release] < audit.json
+sketchy brief [QUERY.json] < release.json
 sketchy describe COLUMN FILE.csv | profile POLICY TICK FILE.csv | compare POLICY BASE.csv CURRENT.csv
 sketchy replay POLICY < windows.jsonl | stream POLICY PARTITIONS [EXPECTED_TICKS] < batches.jsonl";
 
@@ -38,6 +39,9 @@ fn help(command: Option<&str>) {
         }
         Some("learn-csv") => {
             "Use a numeric CSV sorted by consecutive integer ticks. Supply at least 48 complete windows. Shadow only. Check status and blockers before using a result."
+        }
+        Some("brief") => {
+            "Summarize one release. Optional query keys are output, offset, limit and receipt_digest. Use gate release for CI. Set SKETCHY_RELEASE to an absolute release request file before running mcp or serve to expose a fixed release_brief snapshot."
         }
         Some("gate") => {
             "Supply an audit on stdin. Use gate release for a multi-output request. Only a pass exits zero."
@@ -290,6 +294,15 @@ async fn main() -> Result<()> {
         }
         ["tools", name] => print_json(tool_schema(tool(name)?)),
         ["call", name] => print_json(invoke(tool(name)?.name)?),
+        ["brief", options @ ..] if options.len() <= 1 => {
+            let query = options
+                .first()
+                .map(|s| json_file(s))
+                .transpose()?
+                .unwrap_or_default();
+            let release = serde_json::from_value(read_json(io::stdin().lock())?)?;
+            print_json(sketchy::brief::Brief::new(&release)?.read(query)?)
+        }
         ["gate"] => decision(invoke("audit")?),
         ["gate", "release"] => decision(invoke("audit_release")?),
         #[cfg(feature = "history")]

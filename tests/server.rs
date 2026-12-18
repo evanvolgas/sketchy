@@ -349,3 +349,61 @@ async fn http_diagnoses_hidden_changes() {
     assert_eq!(drift["static_breach_ticks"], 0);
     assert_eq!(drift["crossings"][0]["tick"], 3);
 }
+
+#[tokio::test]
+async fn agent_sees_only_the_configured_release_snapshot() {
+    timeout(Duration::from_secs(20), async {
+        let file = std::env::temp_dir().join(format!("sketchy-brief-{}.json", std::process::id()));
+        let mut fixture = std::fs::File::create_new(&file).unwrap();
+        std::io::Write::write_all(&mut fixture, include_bytes!("../examples/wap/release.json"))
+            .unwrap();
+        drop(fixture);
+        let cli = Command::new(env!("CARGO_BIN_EXE_sketchy"))
+            .arg("brief")
+            .stdin(std::fs::File::open(&file).unwrap())
+            .output()
+            .await
+            .unwrap();
+        assert!(cli.status.success());
+        let expected: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(expected["verdict"], "reject");
+        assert!(!expected.to_string().contains("candidate_digest"));
+        let mut proc = Command::new(env!("CARGO_BIN_EXE_sketchy"))
+            .arg("mcp")
+            .env("SKETCHY_RELEASE", &file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut tx = proc.stdin.take().unwrap();
+        let mut rx = BufReader::new(proc.stdout.take().unwrap()).lines();
+        for (i, args) in [
+            json!({}),
+            json!({"path":"another.json"}),
+            json!({"receipt_digest":"stale"}),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let req = json!({"id":i,"jsonrpc":"2.0","method":"tools/call","params":{
+                "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{},
+                "io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"}},
+                "name":"release_brief","arguments":args}});
+            tx.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            let line = rx.next_line().await.unwrap().unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            if i == 0 {
+                std::fs::remove_file(&file).unwrap();
+                assert_eq!(reply["result"]["structuredContent"], expected, "{reply}");
+            } else {
+                assert_eq!(reply["result"]["isError"], true, "{reply}");
+            }
+        }
+        drop(tx);
+        assert!(proc.wait().await.unwrap().success());
+    })
+    .await
+    .unwrap();
+}
