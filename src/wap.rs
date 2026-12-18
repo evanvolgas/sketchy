@@ -442,11 +442,59 @@ pub struct Recheck {
 impl Recheck {
     pub fn run(self) -> Result<serde_json::Value> {
         let receipt = self.audit.run()?;
-        let unchanged = self.current == receipt.identity && self.audit_id == receipt.audit_id;
-        Ok(
-            serde_json::json!({"eligible":unchanged && receipt.verdict=="pass","unchanged":unchanged,"verdict":receipt.verdict,"atomic_check_still_required":true}),
-        )
+        ensure!(
+            self.current.exact_counters(),
+            "publisher counters must be exact JSON integers through 9007199254740991"
+        );
+        let mut holds = Vec::new();
+        if self.current != receipt.identity {
+            holds.push("output identity, comparison plan or policy changed");
+        }
+        if self.audit_id != receipt.audit_id {
+            holds.push("retained audit ID differs from replay");
+        }
+        Ok(verification(receipt.verdict, holds))
     }
+}
+
+impl Identity {
+    fn exact_counters(&self) -> bool {
+        self.revision.base_generation <= MAX_EXACT
+            && self.expected_rows <= MAX_EXACT
+            && self.tick <= MAX_EXACT
+            && self
+                .expected_partitions
+                .iter()
+                .flat_map(|p| p.values())
+                .all(|n| *n <= MAX_EXACT)
+    }
+}
+
+// A caller following just the headline must never see a pass on a failed
+// verification. Retain the original audit verdict as separate evidence.
+fn verification(audit_verdict: &str, mut holds: Vec<&'static str>) -> serde_json::Value {
+    let unchanged = holds.is_empty();
+    let verdict = if !unchanged && audit_verdict == "pass" {
+        "hold"
+    } else {
+        audit_verdict
+    };
+    if !unchanged {
+        holds.push("obtain the current publisher requirements and a fresh audit");
+    } else if verdict == "hold" {
+        holds.push("incomplete audit, inspect the retained receipt");
+    }
+    let violations = if verdict == "reject" {
+        vec!["replay rejected, compare this draft with the retained receipt"]
+    } else {
+        Vec::new()
+    };
+    serde_json::json!({
+        "verdict":verdict, "audit_verdict":audit_verdict,
+        "unchanged":unchanged,
+        "eligible":verdict=="pass", "atomic_check_still_required":true,
+        "holds":holds, "violations":violations,
+    })
 }
 
 /// Public releases may span tables. The manifest comes from a trusted publisher.
@@ -621,12 +669,7 @@ impl RecheckRelease {
         ensure!(
             expected.policy_generation <= MAX_EXACT
                 && expected.limits.values().all(|&n| n <= MAX_EXACT)
-                && expected
-                    .manifest
-                    .values()
-                    .all(|i| i.revision.base_generation <= MAX_EXACT
-                        && i.expected_rows <= MAX_EXACT
-                        && i.tick <= MAX_EXACT),
+                && expected.manifest.values().all(Identity::exact_counters),
             "publisher counters must be exact JSON integers through 9007199254740991"
         );
         let mut holds = Vec::new();
@@ -665,28 +708,10 @@ impl RecheckRelease {
                 holds.push(reason);
             }
         }
-        let unchanged = holds.is_empty();
-        let verdict = if !unchanged && receipt.verdict == "pass" {
-            "hold"
-        } else {
-            receipt.verdict
-        };
-        if !unchanged {
-            holds.push("obtain the current publisher requirements and a fresh audit");
-        } else if verdict == "hold" {
-            holds.push("incomplete audit, inspect the retained receipt");
-        }
-        let violations = if verdict == "reject" {
-            vec!["replay rejected, compare this draft with the retained receipt"]
-        } else {
-            Vec::new()
-        };
-        Ok(serde_json::json!({
-            "verdict":verdict, "audit_verdict":receipt.verdict,
-            "replayed_receipt_digest":pin, "retained_receipt_matches":pin == expected.receipt_digest, "unchanged":unchanged,
-            "eligible":verdict=="pass", "atomic_check_still_required":true,
-            "holds":holds, "violations":violations,
-        }))
+        let mut result = verification(receipt.verdict, holds);
+        result["retained_receipt_matches"] = (pin == expected.receipt_digest).into();
+        result["replayed_receipt_digest"] = pin.into();
+        Ok(result)
     }
 }
 

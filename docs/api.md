@@ -83,7 +83,7 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `release_brief` | Optional `output`, `offset`, `limit`. Positive offsets require `receipt_digest` | [First blockers and counts](release.md). Only when configured at startup. CLI equivalent is `sketchy brief [QUERY.json] < release.json`. |
 | `investigate_release` | `release`, original `receipt_digest`, `parents`, optional `references` | [Reproduce and challenge](release.md#is-the-check-independent) the multi-output decision. At most 128 declared nodes, 512 dependencies and 128 named comparisons. |
 | `recheck_release` | `release`, `current` | Compare a replay against [publisher requirements and the retained receipt](release.md#could-someone-relax-the-rule). |
-| `recheck` | `audit`, `audit_id`, `current` | Recompute the result and check publisher-supplied identity. Always enforce eligibility again at commit. |
+| `recheck` | `audit`, `audit_id`, `current` | [Recheck one draft](release.md#recheck-one-draft). Use `eligible` and enforce the conditions again at commit. Both verification tools report the original outcome as `audit_verdict` and the verification outcome as `verdict`. |
 | `mix` | `reference`, `current`, `min_trials` | Rate decomposition by group, composition, and unsupported contribution. |
 | `relationships` | `history`, `current`, optional `offset`, `limit`, [`mapping_directions`](diagnostics.md#which-column-is-the-key) | [Exact patterns in trusted rows](diagnostics.md#did-the-payment-methods-add-up), draft exceptions and unsupported counts. |
 | `pca_fit` | `series`, `history`, optional `context`, `alpha`, `components` | [Frozen multivariate model](diagnostics.md#do-ordinary-numbers-look-unusual-together) and holdout results or blockers. |

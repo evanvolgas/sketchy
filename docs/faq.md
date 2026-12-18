@@ -18,6 +18,12 @@ Yes. A broken training period can become the baseline. A failure in later, unrev
 
 A sale can shift the entire price distribution. Two swapped prices can leave it unchanged. Compare equivalent periods, such as Mondays with previous Mondays, and check business rules separately. When an amount must be correct for each order, reconcile by key against an independent source. If both sources inherit the same error, that check can miss it too.
 
+## What slipped through in the retail data?
+
+We took a week of Daqing Chen’s [Online Retail](https://archive.ics.uci.edu/dataset/352/online%2Bretail) data ([UCI, CC BY 4.0](https://doi.org/10.24432/C5BW33)) and simulated a date error. Moving all 1,131 lines from July 29, 2011 to July 30 preserved all 8,370 lines and every price in the week. An [independent count for each day](release.md#did-every-store-deliver) caught it.
+
+Swapping one line between two active dates preserved even those counts. [Checking each line’s assigned date](release.md#reconcile-by-key) against its original date caught both mistakes. We used synthetic line IDs for the exercise. In production you need stable source keys. If the reference copies the same date error, both drafts can still pass.
+
 ## Does Sketchy assume a normal distribution?
 
 No. For numeric values, it counts how many fall below each configured boundary and reports the largest difference in shares. For categories, it compares the shares across groups. Nulls and invalid values are counted separately. Select boundaries using a trusted reference, then keep them fixed across both windows.

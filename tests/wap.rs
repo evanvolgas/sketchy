@@ -64,7 +64,10 @@ fn stale_revisions_and_modified_requests_are_ineligible() {
     ] {
         let mut v = verify.clone();
         *v.pointer_mut(ptr).unwrap() = json!("different");
-        assert_eq!(invoke("recheck", v).unwrap()["eligible"], false);
+        let changed = invoke("recheck", v).unwrap();
+        assert_eq!(changed["eligible"], false);
+        assert_eq!(changed["verdict"], "hold");
+        assert_eq!(changed["audit_verdict"], "pass");
     }
     for ptr in [
         "/current/base_generation",
@@ -76,6 +79,9 @@ fn stale_revisions_and_modified_requests_are_ineligible() {
         *v.pointer_mut(ptr).unwrap() = json!(9);
         assert_eq!(invoke("recheck", v).unwrap()["eligible"], false);
     }
+    let mut unsafe_integer = verify;
+    unsafe_integer["current"]["base_generation"] = json!(1u64 << 53);
+    assert!(invoke("recheck", unsafe_integer).is_err());
 }
 #[test]
 fn append_uses_history_without_same_partition_reference() {

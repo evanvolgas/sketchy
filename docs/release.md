@@ -170,3 +170,27 @@ Attach one decoded query input as `reconciliation` and omit the manual `reconcil
 - Null keys are counted by row. A repeated key on either side excludes the entire group from value comparisons. The error count combines null draft keys, duplicate draft key groups, missing and extra unique keys, and different matched keys. A paired key with several wrong fields counts once.
 - Verify sources, access, window finality, physical types and row counts independently. Check the whole approved set of fields. An unselected column is invisible. A copied faulty reference can agree perfectly. A stale one can reject a real correction. A plan ID binds the request to its generated SQL and cannot verify what a job ran.
 - Choose one engine for both plans. Iceberg requires a decimal string `snapshot_id` on each plan. [Backend support](../README.md#connect-a-pipeline-or-agent) varies. Aggregation keeps raw values in the warehouse but can still require two scans and a large grouping operation.
+
+### Recheck one draft
+
+For one output, `gate recheck` reads a publisher file containing `current` and `audit_id`. Here a trusted publisher still requires the two-field plan. A second audit reports a manual zero in its place. Even with that second audit’s genuine ID the job must stop.
+
+```sh
+jq '.contract.limits.reconciliation_errors=0' "$draft" > "$work/required.json"
+# Derive the expected identity from the approved template and independent plan.
+"$sk" call audit < "$work/required.json" |
+  jq --arg id "$(echo "$plan" | jq -er .plan_id)" \
+  '.identity + {reconciliation_plan_id:$id}' > "$work/current.json"
+jq '.checks.reconciliation_errors=0' "$work/required.json" > "$work/manual.json"
+"$sk" gate < "$work/manual.json" |
+  jq --slurpfile expected "$work/current.json" \
+  '{audit_id,current:$expected[0]}' > "$work/one.json"
+if "$sk" gate recheck "$work/one.json" < "$work/manual.json" > "$work/verified.json"; then
+  echo "Unexpected acceptance" >&2
+  exit 1
+fi
+jq -e 'select(.audit_verdict=="pass" and .verdict=="hold" and .eligible==false)' \
+  "$work/verified.json"
+```
+
+The first template audit is missing evidence by design. Only its identity is used. In production obtain the audit ID from the protected auditor record. The ID covers the single request and verdict. It can stay the same when the engine changes warning details. Use [release verification](#could-someone-relax-the-rule) for a full receipt fingerprint and approval generation. Both workflows require independent authorization and an atomic final check.

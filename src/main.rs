@@ -27,6 +27,7 @@ sketchy pg-policy JOB.json [POLICY.json]
 sketchy pg-audit JOB.json [POLICY.json TARGET_DIR EXIT_CODE]
 sketchy dbt-check POLICY.json TARGET_DIR EXIT_CODE
 sketchy gate [release] < audit.json
+sketchy gate recheck PUBLISHER.json < audit.json
 sketchy gate verify PUBLISHER.json < release.json
 sketchy brief [QUERY.json] < release.json
 sketchy describe COLUMN FILE.csv | profile POLICY TICK FILE.csv | compare POLICY BASE.csv CURRENT.csv
@@ -45,7 +46,7 @@ fn help(command: Option<&str>) {
             "Summarize one release. Select output or limit. A positive offset requires the first receipt_digest. Use gate release for CI. Set SKETCHY_RELEASE to an absolute release request file before running mcp or serve to expose a fixed release_brief snapshot."
         }
         Some("gate") => {
-            "Supply an audit on stdin. Use gate release for a multi-output request. Use gate verify PUBLISHER.json to compare it with a protected receipt and current publisher requirements. Only a pass exits zero."
+            "Use gate for one audit or gate release for multiple outputs. Compare with protected publisher inputs using gate recheck PUBLISHER.json for one audit or gate verify PUBLISHER.json for a release. Only a pass exits zero."
         }
         Some("dbt-check") => {
             "Read manifest.json and run_results.json in TARGET_DIR. Supply the build exit code and an independent test policy. Only a pass exits zero."
@@ -309,6 +310,23 @@ async fn main() -> Result<()> {
         }
         ["gate"] => decision(invoke("audit")?),
         ["gate", "release"] => decision(invoke("audit_release")?),
+        ["gate", "recheck", path] => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Publisher {
+                current: sketchy::wap::Identity,
+                audit_id: String,
+            }
+            let Publisher { current, audit_id } = json_file(path)?;
+            decision(
+                sketchy::wap::Recheck {
+                    current,
+                    audit_id,
+                    audit: serde_json::from_value(read_json(io::stdin().lock())?)?,
+                }
+                .run()?,
+            )
+        }
         ["gate", "verify", path] => {
             let request = sketchy::wap::RecheckRelease {
                 current: json_file(path)?,
