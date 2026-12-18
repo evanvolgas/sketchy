@@ -1,0 +1,12 @@
+Thu Dec 17 21:04:15 UTC 2026
+postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+old
+sketchy 0.1.0
+c4512b4a690a70609a59a03c237504ba1185081d19ab24ba32972448deb1161e
+new
+sketchy 0.1.0
+f65ab23721695457606b696f9a4592e8f773f1c920a4b832036443628a74e3a0
+PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+256MB
+4MB
+8192

@@ -1,0 +1,9 @@
+{"case":"max_history","verdict":"pass","receipt_sha256":"1fdf47dec891a7e5ad4199d7db1f988def696ee772f113b04bf18721cd858716","holds":[]}
+{"case":"wide_17","verdict":"pass","receipt_sha256":"9696b045b1a3d86a860d1858f06af52d4213e85deb8944a57b20a7eec4402392","holds":[]}
+{"case":"beyond_max","verdict":"no receipt","reason":"outside exact profile range"}
+{"case":"below_min","verdict":"no receipt","reason":"outside exact profile range"}
+{"case":"missing_tick","verdict":"no receipt","reason":"manifest"}
+{"case":"expected_empty","verdict":"hold","receipt_sha256":"8052226f836a6486c3352cb06dfa8d7449009d3bd649431035ffcb380aa9a61e","holds":["orders.price_cents.v1 insufficient evidence"]}
+{"case":"sparse_replace","verdict":"hold","receipt_sha256":"83ed1e8d858216f57c391819734de7d37a9fd8eacecdae78d274c9f25e4f7dff","holds":["orders.price_cents.v1 replacement shape exceeded limit","orders.price_cents.v1 insufficient evidence"]}
+{"case":"published_mismatch","verdict":"no receipt","reason":"manifest"}
+{"case":"history_mismatch","verdict":"no receipt","reason":"manifest"}

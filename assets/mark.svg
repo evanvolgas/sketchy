@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title desc">
+  <title id="title">Sketchy symbol</title>
+  <desc id="desc">An eye around a mint histogram with one amber point above the bars.</desc>
+  <rect width="128" height="128" rx="34" fill="#102C39"/>
+  <g fill="none" stroke-linecap="round">
+    <path stroke="#F3FBF8" stroke-width="9" d="M15 64C39 30 67 25 96 41M113 64C89 98 61 103 32 87"/>
+    <path stroke="#47DEC3" stroke-width="10" d="M48 59v13m16-26v36m16-18v8"/>
+  </g>
+  <circle cx="80" cy="48" r="6" fill="#FF9B51"/>
+</svg>

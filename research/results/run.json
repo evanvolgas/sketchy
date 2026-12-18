@@ -1,0 +1,21 @@
+{
+  "start": "2026-12-17T15:08:59.820931+00:00",
+  "seed": 41027,
+  "live": true,
+  "windows": 2880,
+  "width": 5,
+  "grace": [
+    0,
+    2,
+    8,
+    20
+  ],
+  "partitions": 3,
+  "script_sha256": "c168ee4ecb817f6263493eb21dfbf9a47a23a281dbe0b9dfc4dc8692f8c5ffec",
+  "end": "2026-12-17T19:09:21.134353+00:00",
+  "elapsed_seconds": 14421.148064542,
+  "max_wake_lag_seconds": 0.10572150440566475,
+  "copies_received": 3790,
+  "received_after_max_grace": 42,
+  "unique_received": 43200
+}

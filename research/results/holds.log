@@ -1,0 +1,14 @@
+premium=false
+Publish coverage=0 benign_hold=0 benign_reject=0 promo_block=0 bad_block=0 passed_small_broad_swap=[200, 200, 100] warnings=0 interruptions=500 owner_min=25000 stale_min=0 bad_visible_min=22500
+Shape coverage=200 benign_hold=498 benign_reject=0 promo_block=498 bad_block=200 passed_small_broad_swap=[200, 0, 100] warnings=0 interruptions=998 owner_min=23980 stale_min=15470 bad_visible_min=13500
+Exact coverage=200 benign_hold=0 benign_reject=0 promo_block=0 bad_block=500 passed_small_broad_swap=[0, 0, 0] warnings=498 interruptions=500 owner_min=10000 stale_min=18500 bad_visible_min=0
+Noisy coverage=200 benign_hold=0 benign_reject=20 promo_block=20 bad_block=400 passed_small_broad_swap=[40, 40, 20] warnings=518 interruptions=520 owner_min=13200 stale_min=15300 bad_visible_min=4500
+NoisyStrict coverage=200 benign_hold=478 benign_reject=20 promo_block=498 bad_block=440 passed_small_broad_swap=[40, 0, 20] warnings=0 interruptions=998 owner_min=16780 stale_min=23870 bad_visible_min=2700
+NoisyTail coverage=200 benign_hold=0 benign_reject=20 promo_block=20 bad_block=440 passed_small_broad_swap=[40, 0, 20] warnings=478 interruptions=520 owner_min=12000 stale_min=16700 bad_visible_min=2700
+premium=true
+Publish coverage=0 benign_hold=0 benign_reject=0 promo_block=0 bad_block=0 passed_small_broad_swap=[200, 200, 100] warnings=0 interruptions=500 owner_min=25000 stale_min=0 bad_visible_min=22500
+Shape coverage=200 benign_hold=500 benign_reject=0 promo_block=500 bad_block=200 passed_small_broad_swap=[200, 0, 100] warnings=0 interruptions=1000 owner_min=24000 stale_min=15500 bad_visible_min=13500
+Exact coverage=200 benign_hold=0 benign_reject=0 promo_block=0 bad_block=500 passed_small_broad_swap=[0, 0, 0] warnings=500 interruptions=500 owner_min=10000 stale_min=18500 bad_visible_min=0
+Noisy coverage=200 benign_hold=0 benign_reject=20 promo_block=20 bad_block=400 passed_small_broad_swap=[40, 40, 20] warnings=520 interruptions=520 owner_min=13200 stale_min=15300 bad_visible_min=4500
+NoisyStrict coverage=200 benign_hold=480 benign_reject=20 promo_block=500 bad_block=440 passed_small_broad_swap=[40, 0, 20] warnings=0 interruptions=1000 owner_min=16800 stale_min=23900 bad_visible_min=2700
+NoisyTail coverage=200 benign_hold=480 benign_reject=20 promo_block=500 bad_block=440 passed_small_broad_swap=[40, 0, 20] warnings=0 interruptions=1000 owner_min=16800 stale_min=23900 bad_visible_min=2700

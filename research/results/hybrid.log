@@ -1,0 +1,25 @@
+parity copies=3034 missing=47
+first-hour reproduction: hours=1 incidents=30 short=10 short_weak=2
+once misses=0 short=0 short_weak=0 false_opens=31 delay=0 outside=94 reviews=313 cost=40.4
+twice misses=10 short=10 short_weak=2 false_opens=0 delay=20 outside=20 reviews=313 cost=106.0
+urgent6 misses=2 short=2 short_weak=2 false_opens=1 delay=6 outside=30 reviews=313 cost=25.2
+urgent8 misses=2 short=2 short_weak=2 false_opens=0 delay=9 outside=28 reviews=313 cost=24.6
+urgent6 lower cost over 1 seeds: vs once=1, vs urgent8=0
+simulation hours 2 to 4: hours=3 incidents=90 short=30 short_weak=8
+once misses=1 short=0 short_weak=0 false_opens=96 delay=1 outside=299 reviews=946 cost=136.1
+twice misses=30 short=30 short_weak=8 false_opens=1 delay=75 outside=72 reviews=946 cost=323.2
+urgent6 misses=8 short=8 short_weak=8 false_opens=20 delay=23 outside=134 reviews=946 cost=118.0
+urgent8 misses=10 short=10 short_weak=8 false_opens=1 delay=25 outside=94 reviews=946 cost=115.4
+urgent6 lower cost over 1 seeds: vs once=1, vs urgent8=0
+fresh seeds: hours=64 incidents=1920 short=640 short_weak=160
+once misses=39 short=27 short_weak=17 false_opens=2090 delay=35 outside=6366 reviews=20274 cost=3123.6
+twice misses=644 short=640 short_weak=160 false_opens=0 delay=1394 outside=1394 reviews=20274 cost=6858.2
+urgent6 misses=170 short=166 short_weak=160 false_opens=265 delay=414 outside=2451 reviews=20274 cost=2292.9
+urgent8 misses=206 short=202 short_weak=160 false_opens=6 delay=480 outside=1885 reviews=20274 cost=2350.5
+urgent6 lower cost over 16 seeds: vs once=16, vs urgent8=11
+confounded shifts: hours=64 incidents=1920 short=640 short_weak=160
+once misses=28 short=19 short_weak=10 false_opens=2029 delay=41 outside=6274 reviews=20220 cost=2944.6
+twice misses=646 short=640 short_weak=160 false_opens=1 delay=1399 outside=1417 reviews=20220 cost=6882.5
+urgent6 misses=523 short=517 short_weak=160 false_opens=1218 delay=1120 outside=4043 reviews=20220 cost=7076.3
+urgent8 misses=645 short=639 short_weak=160 false_opens=308 delay=1398 outside=2047 reviews=20220 cost=7242.3
+urgent6 lower cost over 16 seeds: vs once=0, vs urgent8=11

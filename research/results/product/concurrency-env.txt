@@ -1,0 +1,21 @@
+Thu Dec 17 21:22:19 UTC 2026
+postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+sketchy 0.1.0
+sketchy SHA256 813d01e09149d32d797cb72867affe7593334aa0e246a949de366671d8b13abc
+job SHA256 5b883f81df39b33143898e6d5d3922c0d2328599b9f022e11f368222f390506e
+control SHA256 3967eed75b458abcb16925ad1bbbd4a053b5dfe1acf56f48afc25e6075176b6d
+PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+256MB
+4MB
+8192
+cpu.max 200000 100000
+memory.max 1073741824
+memory.swap.max 0
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+sock_throttled 0
+memory.peak 858550272

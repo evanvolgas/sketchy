@@ -1,0 +1,786 @@
+{
+  "costs": {
+    "late_tick": 1,
+    "miss_owner": 12,
+    "miss_page": 60,
+    "owner_notice": 1,
+    "page": 5
+  },
+  "holdout": {
+    "adjacent_harm": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 55,
+        "max_pages": 16
+      },
+      "coverage": {
+        "clean_ticks": 145,
+        "owner_incidents": 40,
+        "page_incidents": 15,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": null,
+      "feasible_count": 0,
+      "locked": {
+        "clean_owner_notices": 0,
+        "cost": 445,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 5,
+        "missed_owner": 0,
+        "missed_pages": 5,
+        "over_budget": [
+          "misses",
+          "missed_pages"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 3,
+        "pages": 15,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 5,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    },
+    "blind_monitor": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 55,
+        "max_pages": 11
+      },
+      "coverage": {
+        "clean_ticks": 150,
+        "owner_incidents": 40,
+        "page_incidents": 10,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": null,
+      "feasible_count": 0,
+      "locked": {
+        "clean_owner_notices": 5,
+        "cost": 150,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "pages"
+        ],
+        "owner_notices": 55,
+        "page_after_ticks": 3,
+        "pages": 15,
+        "resolutions": 55,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 5,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    },
+    "false_recovery": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 55,
+        "max_pages": 11
+      },
+      "coverage": {
+        "clean_ticks": 150,
+        "owner_incidents": 40,
+        "page_incidents": 10,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": null,
+      "feasible_count": 0,
+      "locked": {
+        "clean_owner_notices": 0,
+        "cost": 390,
+        "delay_ticks": 10,
+        "matched_owner": 40,
+        "matched_page": 5,
+        "missed": 5,
+        "missed_owner": 0,
+        "missed_pages": 5,
+        "over_budget": [
+          "misses",
+          "missed_pages"
+        ],
+        "owner_notices": 55,
+        "page_after_ticks": 3,
+        "pages": 5,
+        "resolutions": 55,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    },
+    "four_late": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 55,
+        "max_pages": 11
+      },
+      "coverage": {
+        "clean_ticks": 150,
+        "owner_incidents": 40,
+        "page_incidents": 10,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": null,
+      "feasible_count": 0,
+      "locked": {
+        "clean_owner_notices": 5,
+        "cost": 150,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "pages"
+        ],
+        "owner_notices": 55,
+        "page_after_ticks": 3,
+        "pages": 15,
+        "resolutions": 55,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 5,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    },
+    "repeated_impact": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 55,
+        "max_pages": 11
+      },
+      "coverage": {
+        "clean_ticks": 150,
+        "owner_incidents": 40,
+        "page_incidents": 10,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": null,
+      "feasible_count": 0,
+      "locked": {
+        "clean_owner_notices": 0,
+        "cost": 130,
+        "delay_ticks": 10,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "pages"
+        ],
+        "owner_notices": 45,
+        "page_after_ticks": 3,
+        "pages": 15,
+        "resolutions": 55,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 5,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    },
+    "silent_harm": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 55,
+        "max_pages": 16
+      },
+      "coverage": {
+        "clean_ticks": 145,
+        "owner_incidents": 40,
+        "page_incidents": 15,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": null,
+      "feasible_count": 0,
+      "locked": {
+        "clean_owner_notices": 0,
+        "cost": 420,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 5,
+        "missed_owner": 0,
+        "missed_pages": 5,
+        "over_budget": [
+          "misses",
+          "missed_pages"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 3,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    },
+    "strict_controls": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 65,
+        "max_pages": 11
+      },
+      "coverage": {
+        "clean_ticks": 140,
+        "owner_incidents": 50,
+        "page_incidents": 10,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": null,
+      "feasible_count": 0,
+      "locked": {
+        "clean_owner_notices": 0,
+        "cost": 240,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 10,
+        "missed_owner": 10,
+        "missed_pages": 0,
+        "over_budget": [
+          "misses"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 3,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    },
+    "three_late": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 55,
+        "max_pages": 11
+      },
+      "coverage": {
+        "clean_ticks": 150,
+        "owner_incidents": 40,
+        "page_incidents": 10,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": {
+        "clean_owner_notices": 5,
+        "cost": 135,
+        "delay_ticks": 30,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [],
+        "owner_notices": 55,
+        "page_after_ticks": 4,
+        "pages": 10,
+        "resolutions": 55,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 3
+      },
+      "feasible_count": 2,
+      "locked": {
+        "clean_owner_notices": 5,
+        "cost": 150,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "pages"
+        ],
+        "owner_notices": 55,
+        "page_after_ticks": 3,
+        "pages": 15,
+        "resolutions": 55,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 5,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    },
+    "unchanged": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 55,
+        "max_pages": 11
+      },
+      "coverage": {
+        "clean_ticks": 150,
+        "owner_incidents": 40,
+        "page_incidents": 10,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": {
+        "clean_owner_notices": 0,
+        "cost": 120,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [],
+        "owner_notices": 50,
+        "page_after_ticks": 3,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      },
+      "feasible_count": 3,
+      "locked": {
+        "clean_owner_notices": 0,
+        "cost": 120,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [],
+        "owner_notices": 50,
+        "page_after_ticks": 3,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    },
+    "verified_harm": {
+      "budgets": {
+        "max_delay_ticks": 3,
+        "max_missed_pages": 0,
+        "max_misses": 0,
+        "max_owner_notices": 55,
+        "max_pages": 16
+      },
+      "coverage": {
+        "clean_ticks": 145,
+        "owner_incidents": 40,
+        "page_incidents": 15,
+        "unlabeled_ticks": 0
+      },
+      "diagnostic_best": {
+        "clean_owner_notices": 0,
+        "cost": 145,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 15,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [],
+        "owner_notices": 50,
+        "page_after_ticks": 3,
+        "pages": 15,
+        "resolutions": 55,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      },
+      "feasible_count": 3,
+      "locked": {
+        "clean_owner_notices": 0,
+        "cost": 145,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 15,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [],
+        "owner_notices": 50,
+        "page_after_ticks": 3,
+        "pages": 15,
+        "resolutions": 55,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      }
+    }
+  },
+  "locked_thresholds": {
+    "page_after_ticks": 3,
+    "warn_after_ticks": 2
+  },
+  "schedule_sha256": "2da55f59b02c03543ab5f075c013be25004e17c0dfecdf4a0090a00a91142365",
+  "training": {
+    "coverage": {
+      "clean_ticks": 150,
+      "owner_incidents": 40,
+      "page_incidents": 10,
+      "unlabeled_ticks": 0
+    },
+    "dry_run": true,
+    "scores": [
+      {
+        "clean_owner_notices": 10,
+        "cost": 170,
+        "delay_ticks": 10,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "owner_notices",
+          "pages"
+        ],
+        "owner_notices": 60,
+        "page_after_ticks": 2,
+        "pages": 20,
+        "resolutions": 60,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 10,
+        "warn_after_ticks": 1,
+        "worst_delay_ticks": 1
+      },
+      {
+        "clean_owner_notices": 10,
+        "cost": 130,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "owner_notices"
+        ],
+        "owner_notices": 60,
+        "page_after_ticks": 3,
+        "pages": 10,
+        "resolutions": 60,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 1,
+        "worst_delay_ticks": 2
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 120,
+        "delay_ticks": 20,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [],
+        "owner_notices": 50,
+        "page_after_ticks": 3,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 2
+      },
+      {
+        "clean_owner_notices": 10,
+        "cost": 140,
+        "delay_ticks": 30,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "owner_notices"
+        ],
+        "owner_notices": 60,
+        "page_after_ticks": 4,
+        "pages": 10,
+        "resolutions": 60,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 1,
+        "worst_delay_ticks": 3
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 130,
+        "delay_ticks": 30,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [],
+        "owner_notices": 50,
+        "page_after_ticks": 4,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 3
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 130,
+        "delay_ticks": 30,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [],
+        "owner_notices": 50,
+        "page_after_ticks": 4,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 3,
+        "worst_delay_ticks": 3
+      },
+      {
+        "clean_owner_notices": 10,
+        "cost": 150,
+        "delay_ticks": 40,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "owner_notices",
+          "delay_ticks"
+        ],
+        "owner_notices": 60,
+        "page_after_ticks": 5,
+        "pages": 10,
+        "resolutions": 60,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 1,
+        "worst_delay_ticks": 4
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 140,
+        "delay_ticks": 40,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "delay_ticks"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 5,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 4
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 140,
+        "delay_ticks": 40,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "delay_ticks"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 5,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 3,
+        "worst_delay_ticks": 4
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 140,
+        "delay_ticks": 40,
+        "matched_owner": 40,
+        "matched_page": 10,
+        "missed": 0,
+        "missed_owner": 0,
+        "missed_pages": 0,
+        "over_budget": [
+          "delay_ticks"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 5,
+        "pages": 10,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 4,
+        "worst_delay_ticks": 4
+      },
+      {
+        "clean_owner_notices": 10,
+        "cost": 660,
+        "delay_ticks": 0,
+        "matched_owner": 40,
+        "matched_page": 0,
+        "missed": 10,
+        "missed_owner": 0,
+        "missed_pages": 10,
+        "over_budget": [
+          "misses",
+          "missed_pages",
+          "owner_notices"
+        ],
+        "owner_notices": 60,
+        "page_after_ticks": 6,
+        "pages": 0,
+        "resolutions": 60,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 1,
+        "worst_delay_ticks": 0
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 650,
+        "delay_ticks": 0,
+        "matched_owner": 40,
+        "matched_page": 0,
+        "missed": 10,
+        "missed_owner": 0,
+        "missed_pages": 10,
+        "over_budget": [
+          "misses",
+          "missed_pages"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 6,
+        "pages": 0,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 2,
+        "worst_delay_ticks": 0
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 650,
+        "delay_ticks": 0,
+        "matched_owner": 40,
+        "matched_page": 0,
+        "missed": 10,
+        "missed_owner": 0,
+        "missed_pages": 10,
+        "over_budget": [
+          "misses",
+          "missed_pages"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 6,
+        "pages": 0,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 3,
+        "worst_delay_ticks": 0
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 650,
+        "delay_ticks": 0,
+        "matched_owner": 40,
+        "matched_page": 0,
+        "missed": 10,
+        "missed_owner": 0,
+        "missed_pages": 10,
+        "over_budget": [
+          "misses",
+          "missed_pages"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 6,
+        "pages": 0,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 4,
+        "worst_delay_ticks": 0
+      },
+      {
+        "clean_owner_notices": 0,
+        "cost": 650,
+        "delay_ticks": 0,
+        "matched_owner": 40,
+        "matched_page": 0,
+        "missed": 10,
+        "missed_owner": 0,
+        "missed_pages": 10,
+        "over_budget": [
+          "misses",
+          "missed_pages"
+        ],
+        "owner_notices": 50,
+        "page_after_ticks": 6,
+        "pages": 0,
+        "resolutions": 50,
+        "unlabeled_interruptions": 0,
+        "unmatched_pages": 0,
+        "warn_after_ticks": 5,
+        "worst_delay_ticks": 0
+      }
+    ],
+    "selected": 2,
+    "selection_blockers": []
+  },
+  "training_budgets": {
+    "max_delay_ticks": 3,
+    "max_missed_pages": 0,
+    "max_misses": 0,
+    "max_owner_notices": 55,
+    "max_pages": 11
+  }
+}

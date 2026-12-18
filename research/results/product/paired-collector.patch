@@ -1,0 +1,148 @@
+--- a/src/pg.rs
++++ b/src/pg.rs
+@@ -348,27 +348,20 @@
+             self.complete,
+         )
+         .await?;
+-        let published = match &self.published {
+-            Some(name) => {
+-                let w = profile(&tx, p, &self.tick_column, name, tick, true).await?;
+-                ensure!(
+-                    Some(w.counts.rows()) == self.published_rows,
+-                    "published count disagrees with manifest"
+-                );
+-                Some(w)
+-            }
+-            None => None,
++        let published = match (&self.published, self.published_rows) {
++            (Some(relation), Some(expected_rows)) => {
++                let source = [History {
++                    tick,
++                    expected_rows,
++                }];
++                collect_history(&tx, p, &self.tick_column, relation, &source)
++                    .await?
++                    .pop()
++            }
++            _ => None,
+         };
+-        let mut history = Vec::new();
+-        for h in &self.training {
+-            let w = profile(&tx, p, &self.tick_column, &self.history, h.tick, true).await?;
+-            ensure!(
+-                w.counts.rows() == h.expected_rows,
+-                "history disagrees with manifest at tick {}",
+-                h.tick
+-            );
+-            history.push(w);
+-        }
++        let history =
++            collect_history(&tx, p, &self.tick_column, &self.history, &self.training).await?;
+         tx.rollback().await?;
+         let mut checks = BTreeMap::from([
+             ("duplicate_keys".into(), duplicates),
+@@ -443,18 +436,7 @@
+         snapshot_id: None,
+     };
+     let sql = plan.query(policy, tick)?;
+-    if complete {
+-        let range = format!(
+-            "SELECT NOT EXISTS (SELECT 1 FROM {} WHERE {}={tick} AND {} NOT BETWEEN -9007199254740992 AND 9007199254740992)",
+-            table(relation)?,
+-            ident(tick_column)?,
+-            ident(&policy.layout.column)?
+-        );
+-        ensure!(
+-            tx.query_one(&range, &[]).await?.try_get::<_, bool>(0)?,
+-            "value outside exact profile range at tick {tick}"
+-        );
+-    }
++    // The draft-wide scope check has already validated every integer here.
+     let row = tx
+         .query_one(&sql, &[])
+         .await
+@@ -466,3 +448,84 @@
+     window.complete = complete;
+     Ok(window)
+ }
++
++/// Batch historical ticks on the same read-only snapshot. No raw values
++/// cross the connection. Sparse ticks and unoccupied cells are reconstructed
++/// from the independent manifest only after range and cardinality checks.
++async fn collect_history(
++    tx: &Transaction<'_>,
++    policy: &Policy,
++    tick_column: &str,
++    relation: &str,
++    manifest: &[History],
++) -> Result<Vec<Window>> {
++    let t = ident(tick_column)?;
++    let x = ident(&policy.layout.column)?;
++    let table = table(relation)?;
++    let cuts = policy
++        .layout
++        .cuts
++        .iter()
++        .map(|v| format!("'{v:e}'"))
++        .collect::<Vec<_>>()
++        .join(",");
++    let mut history = Vec::with_capacity(manifest.len());
++    // Keep the largest intermediate result below 17k counters, even on
++    // wide layouts. Cap each query independently under the statement timeout.
++    for chunk in manifest.chunks(16) {
++        let requested = chunk
++            .iter()
++            .map(|h| h.tick.to_string())
++            .collect::<Vec<_>>()
++            .join(",");
++        let sql = format!(
++            "SELECT {t}::bigint,CASE
++           WHEN {x} IS NULL THEN -1
++           WHEN {x} NOT BETWEEN -9007199254740992 AND 9007199254740992 THEN -2
++           ELSE pg_catalog.width_bucket({x}::double precision,ARRAY[{cuts}]::double precision[])
++           END, count(*)
++           FROM {table} WHERE {t} IN ({requested})
++           GROUP BY 1,2"
++        );
++        let mut counts = vec![crate::Counts::empty(&policy.layout); chunk.len()];
++        for row in tx
++            .query(&sql, &[])
++            .await
++            .context("historical profiles failed")?
++        {
++            let tick = unsigned(&row, 0)?;
++            let index = chunk
++                .binary_search_by_key(&tick, |h| h.tick)
++                .ok()
++                .context("unexpected history tick")?;
++            let bucket = row.try_get::<_, i32>(1)?;
++            let cell = match bucket {
++                -2 => bail!("value outside exact profile range at tick {tick}"),
++                -1 => &mut counts[index].nulls,
++                _ => counts[index]
++                    .bins
++                    .get_mut(usize::try_from(bucket)?)
++                    .context("unexpected bucket")?,
++            };
++            let n = unsigned(&row, 2)?;
++            ensure!(*cell == 0 && n > 0, "malformed history group");
++            *cell = n;
++        }
++        for (h, profile) in chunk.iter().zip(counts) {
++            profile.validate(&policy.layout)?;
++            ensure!(
++                profile.rows() == h.expected_rows,
++                "reference count disagrees with manifest at tick {}",
++                h.tick
++            );
++            history.push(Window {
++                series: policy.series.clone(),
++                layout: policy.layout.clone(),
++                tick: h.tick,
++                complete: true,
++                counts: profile,
++            });
++        }
++    }
++    Ok(history)
++}
