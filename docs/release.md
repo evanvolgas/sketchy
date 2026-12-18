@@ -55,6 +55,27 @@ Increment `policy_generation` on every policy change, revocation or restoration.
 
 Use `eligible` or the verification gate exit code. An unchanged receipt can be a rejection. Never replace a trusted pin with `replayed_receipt_digest` from a mismatch. A separate publisher must check authorization, freshness, revocation and current state atomically with the catalog change. The [single-output PostgreSQL example](../integrations/postgres/README.md) enforces policy generations under lock.
 
+## Did every store deliver?
+
+The draft contains 1,000 rows with the usual prices. The independent closeout lists 400 east, 600 west and zero at a closed store. Try three versions with the same total.
+
+```sh
+split='{"east":400,"west":600,"closed":0}'
+for observed in "$split" '{"east":400,"west":600}' '{"east":0,"west":1000,"closed":0}'; do
+  jq --argjson expected "$split" --argjson actual "$observed" '
+    .checks.orphan_payment_keys=0 |
+    .manifest.orders.expected_partitions=$expected |
+    .outputs.orders += {expected_partitions:$expected, partition_rows:$actual}
+  ' "$release" | "$sk" brief | jq '{verdict, reasons}'
+done
+```
+
+Expect **pass** with a price warning, **hold** for the missing count at the closed store, then **reject** for both incorrect store counts. The example assumes the earlier orphan issue was corrected. Each run is a separate simulation.
+
+* The publisher supplies `expected_partitions` in the manifest and retains it for verification. The audit repeats that split. Use 1–2,048 disjoint names such as stores or calendar dates. Counts must sum to `expected_rows`. Use exact integers up to 9,007,199,254,740,991 and names up to 128 UTF-8 bytes without surrounding whitespace or controls.
+* The auditor supplies `partition_rows` from a final count on the sealed candidate. Omit unknown counts. Report zero only with evidence of an empty partition. A missing count holds the release. An unexpected name or a confirmed mismatch rejects it. Existing field checks still apply, including sample size requirements on the full scope.
+* These maps work on inline audits, including the single-output `audit`. The PostgreSQL and Snowflake collectors do not populate them. Sketchy cannot verify that a partition scan was complete or that the expected split came from an independent source. Equal counts can hide swapped assignments. [Reconcile by key](#reconcile-by-key) when that matters.
+
 ## Is the check independent?
 
 Suppose orders and the comparison ledger both use the same currency feed. They can agree down to the cent while both use the wrong exchange rate.

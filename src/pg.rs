@@ -468,6 +468,8 @@ impl Job {
             contract: self.contract,
             tick,
             expected_rows: self.expected_rows,
+            expected_partitions: None,
+            partition_rows: None,
             checks,
             profiles,
         };

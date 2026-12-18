@@ -68,6 +68,7 @@ A blocked draft can be fixed before readers are affected. [Preview alerts](examp
 
 | Symptom | What to try |
 |---|---|
+| Sales move between stores and the total stays flat | [Check each store’s delivery](docs/release.md#did-every-store-deliver) against its own closeout |
 | Totals look right but records have the wrong owners | [Reconcile by key](docs/release.md#reconcile-by-key) against a separate ledger |
 | One payment method disappeared from a subtotal | [Learn row relationships](docs/diagnostics.md#did-the-payment-methods-add-up) and inspect exceptions |
 | Orders and units look normal separately but diverge | [Score them together with PCA](docs/diagnostics.md#do-ordinary-numbers-look-unusual-together) |

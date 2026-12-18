@@ -267,3 +267,92 @@ fn passing_replay_needs_the_publishers_manifest_rules_and_retained_decision() {
     assert_eq!(v["verdict"], "hold");
     assert_eq!(v["eligible"], false);
 }
+
+#[test]
+fn every_partition_counts_even_when_the_histogram_is_unchanged() {
+    let mut a = sample();
+    let plain = audit(&a);
+    let split = json!({"east": 400, "west": 600, "closed": 0});
+    a["expected_partitions"] = split.clone();
+    assert_eq!(audit(&a)["verdict"], "hold");
+    a["partition_rows"] = json!({"east":400,"west":600});
+    assert_eq!(
+        audit(&a)["holds"],
+        json!(["missing count for partition closed"])
+    );
+    a["partition_rows"] = split.clone();
+    let good = audit(&a);
+    assert_eq!(good["verdict"], "pass");
+    assert_eq!(good["identity"]["expected_partitions"], split);
+    assert_ne!(plain["audit_id"], good["audit_id"]);
+    let mut recheck = json!({"audit":a,"audit_id":good["audit_id"],"current":good["identity"]});
+    assert_eq!(
+        invoke("recheck", recheck.clone()).unwrap()["eligible"],
+        true
+    );
+    recheck["current"]["expected_partitions"] = json!({"west":1000});
+    assert_eq!(invoke("recheck", recheck).unwrap()["eligible"], false);
+
+    a["partition_rows"] = json!({"east":0,"west":1000,"closed":0});
+    let wrong = audit(&a);
+    assert_eq!(wrong["verdict"], "reject");
+    assert_eq!(wrong["fields"], plain["fields"]);
+    assert_eq!(
+        wrong["violations"],
+        json!([
+            "partition east has 0 rows, expected 400",
+            "partition west has 1000 rows, expected 600"
+        ])
+    );
+    a["partition_rows"] = split;
+    a["partition_rows"]["surprise"] = json!(0);
+    assert_eq!(
+        audit(&a)["violations"],
+        json!(["unexpected partition surprise"])
+    );
+}
+
+#[test]
+fn reject_invalid_or_uncontracted_partition_inputs() {
+    let mut a = sample();
+    a["partition_rows"] = json!({"a":1000});
+    assert!(invoke("audit", a.clone()).is_err());
+    for invalid in [
+        json!({}),
+        json!({"a":999}),
+        json!({" a":1000}),
+        json!({"a\nb":1000}),
+        json!({"a": u64::MAX, "b":1001}),
+    ] {
+        a["expected_partitions"] = invalid;
+        assert!(invoke("audit", a.clone()).is_err());
+    }
+    a["expected_partitions"] = json!({"a":1000});
+    a["partition_rows"]["a"] = json!(1u64 << 53);
+    assert!(invoke("audit", a).is_err());
+}
+
+#[test]
+fn publisher_can_require_partition_evidence_even_if_the_writer_removed_it() {
+    let mut r: Value = serde_json::from_str(include_str!("../examples/wap/release.json")).unwrap();
+    r["policy_generation"] = json!(11);
+    r["checks"]["orphan_payment_keys"] = json!(0);
+    let expected = json!({"east":400,"west":600});
+    r["manifest"]["orders"]["expected_partitions"] = expected.clone();
+    let run = |r: &Value| invoke("audit_release", r.clone()).unwrap();
+    assert_eq!(run(&r)["verdict"], "hold");
+    r["outputs"]["orders"]["expected_partitions"] = expected.clone();
+    r["outputs"]["orders"]["partition_rows"] = expected;
+    let mut current = json!({"base_commit":r["base_commit"], "candidate_commit":r["candidate_commit"],
+        "policy_generation":11,"limits":r["limits"],"manifest":r["manifest"]});
+    for eligible in [true, false] {
+        let receipt = run(&r);
+        assert_eq!(receipt["verdict"], "pass");
+        current["receipt_digest"] = receipt["receipt_digest"].clone();
+        let result = invoke("recheck_release", json!({"release":r,"current":current})).unwrap();
+        assert_eq!(result["eligible"], eligible);
+        r["manifest"]["orders"]["expected_partitions"] = Value::Null;
+        r["outputs"]["orders"]["expected_partitions"] = Value::Null;
+        r["outputs"]["orders"]["partition_rows"] = Value::Null;
+    }
+}

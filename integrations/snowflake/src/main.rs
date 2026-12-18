@@ -246,6 +246,8 @@ impl Job {
             revision: c.revision.clone(),
             tick: c.tick,
             expected_rows: c.expected_rows,
+            expected_partitions: None,
+            partition_rows: None,
             checks,
             contract: Contract {
                 mode: Mode::Replace,

@@ -71,6 +71,12 @@ pub struct Audit {
     pub tick: u64,
     /// Independent manifest count for the candidate scope.
     pub expected_rows: u64,
+    /// Optional exact split of expected_rows into disjoint named partitions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_partitions: Option<BTreeMap<String, u64>>,
+    /// Final candidate counts. Omit a key when its count is unknown, even on a closed day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partition_rows: Option<BTreeMap<String, u64>>,
     /// Observed counts of violations. An absent required result holds publication.
     pub checks: BTreeMap<String, u64>,
     /// Map from contract series names to profiles.
@@ -83,6 +89,8 @@ pub struct Identity {
     pub revision: Revision,
     pub tick: u64,
     pub expected_rows: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_partitions: Option<BTreeMap<String, u64>>,
     pub policy_digest: String,
 }
 #[derive(Debug, Serialize)]
@@ -148,6 +156,55 @@ impl Contract {
 }
 
 impl Audit {
+    fn check_partitions(&self, receipt: &mut Receipt) -> Result<()> {
+        let Some(expected) = &self.expected_partitions else {
+            ensure!(
+                self.partition_rows.is_none(),
+                "partition counts require a manifest"
+            );
+            return Ok(());
+        };
+        let valid = |counts: &BTreeMap<String, u64>| {
+            counts.len() <= 2048
+                && counts.iter().all(|(key, n)| {
+                    (1..=128).contains(&key.len())
+                        && key.trim() == key
+                        && !key.chars().any(char::is_control)
+                        && *n <= MAX_EXACT
+                })
+        };
+        ensure!(
+            !expected.is_empty()
+                && valid(expected)
+                && self.expected_rows <= MAX_EXACT
+                && expected.values().try_fold(0u64, |n, &m| n.checked_add(m))
+                    == Some(self.expected_rows),
+            "require 1..2048 named partitions with exact counts summing to expected_rows"
+        );
+        let Some(observed) = &self.partition_rows else {
+            receipt.holds.push("missing partition counts".into());
+            return Ok(());
+        };
+        ensure!(valid(observed), "invalid partition names or counts");
+        for (key, target) in expected {
+            match observed.get(key) {
+                None => receipt
+                    .holds
+                    .push(format!("missing count for partition {key}")),
+                Some(n) if n != target => receipt
+                    .violations
+                    .push(format!("partition {key} has {n} rows, expected {target}")),
+                _ => (),
+            }
+        }
+        for key in observed.keys().filter(|key| !expected.contains_key(*key)) {
+            receipt
+                .violations
+                .push(format!("unexpected partition {key}"));
+        }
+        Ok(())
+    }
+
     pub fn run(&self) -> Result<Receipt> {
         let r = &self.revision;
         ensure!(
@@ -172,6 +229,7 @@ impl Audit {
                 revision: r.clone(),
                 tick: self.tick,
                 expected_rows: self.expected_rows,
+                expected_partitions: self.expected_partitions.clone(),
                 policy_digest,
             },
             audit_id: String::new(),
@@ -181,6 +239,7 @@ impl Audit {
             warnings: vec![],
             fields: BTreeMap::new(),
         };
+        self.check_partitions(&mut result)?;
         ensure!(
             self.profiles.keys().all(|k| self
                 .contract
@@ -521,6 +580,8 @@ pub struct RecheckRelease {
     pub current: ReleaseExpectation,
 }
 
+const MAX_EXACT: u64 = (1u64 << 53) - 1;
+
 impl RecheckRelease {
     pub fn run(&self) -> Result<serde_json::Value> {
         let receipt = self.release.evaluate()?;
@@ -528,16 +589,15 @@ impl RecheckRelease {
         let expected = &self.current;
         // A binary64 client can collapse adjacent large integer generations
         // into one before the server even sees the publisher's current value.
-        const MAX: u64 = (1u64 << 53) - 1;
         ensure!(
-            expected.policy_generation <= MAX
-                && expected.limits.values().all(|&n| n <= MAX)
+            expected.policy_generation <= MAX_EXACT
+                && expected.limits.values().all(|&n| n <= MAX_EXACT)
                 && expected
                     .manifest
                     .values()
-                    .all(|i| i.revision.base_generation <= MAX
-                        && i.expected_rows <= MAX
-                        && i.tick <= MAX),
+                    .all(|i| i.revision.base_generation <= MAX_EXACT
+                        && i.expected_rows <= MAX_EXACT
+                        && i.tick <= MAX_EXACT),
             "publisher counters must be exact JSON integers through 9007199254740991"
         );
         let mut holds = Vec::new();
