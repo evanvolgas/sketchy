@@ -41,7 +41,7 @@ fn help(command: Option<&str>) {
             "Use a numeric CSV sorted by consecutive integer ticks. Supply at least 48 complete windows. Shadow only. Check status and blockers before using a result."
         }
         Some("brief") => {
-            "Summarize one release. Optional query keys are output, offset, limit and receipt_digest. Use gate release for CI. Set SKETCHY_RELEASE to an absolute release request file before running mcp or serve to expose a fixed release_brief snapshot."
+            "Summarize one release. Select output or limit. A positive offset requires the first receipt_digest. Use gate release for CI. Set SKETCHY_RELEASE to an absolute release request file before running mcp or serve to expose a fixed release_brief snapshot."
         }
         Some("gate") => {
             "Supply an audit on stdin. Use gate release for a multi-output request. Only a pass exits zero."

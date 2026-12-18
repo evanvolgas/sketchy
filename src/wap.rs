@@ -305,11 +305,16 @@ impl Audit {
                 } else {
                     " percentage points"
                 };
+                let value = 100. * s.value.expect("a breached rule has a measurement");
+                let threshold = 100. * s.threshold;
+                let (mut measured, mut limit) = (format!("{value:.4}"), format!("{threshold:.4}"));
+                if measured == limit || (threshold > 0. && limit == "0.0000") {
+                    measured = format!("{value:e}");
+                    limit = format!("{threshold:e}");
+                }
                 let reason = format!(
-                    "{name} {:?} changed by {:.4}{unit}, threshold {:.4}{unit}",
-                    s.signal,
-                    100. * s.value.expect("a breached rule has a measurement"),
-                    100. * s.threshold
+                    "{name} {:?} changed by {measured}{unit}, threshold {limit}{unit}",
+                    s.signal
                 );
                 if f.hold_on_review || s.action == Action::Incident {
                     result.holds.push(reason);

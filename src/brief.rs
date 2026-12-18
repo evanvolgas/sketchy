@@ -1,5 +1,5 @@
 //! A read-only release summary. Retain the decision and bounded explanations
-//! without keeping profiles, raw checks, or the original release in memory.
+//! without keeping profiles or the original release in memory.
 use crate::wap::Release;
 use anyhow::{Context, Result, ensure};
 use schemars::JsonSchema;
@@ -18,7 +18,7 @@ pub struct Query {
     /// Reasons per page, 1–20. Defaults to five.
     #[schemars(range(min = 1, max = 20))]
     pub limit: Option<usize>,
-    /// Pin subsequent pages to the full result of audit_release.
+    /// Required when offset > 0. Pin to the initial receipt_digest.
     pub receipt_digest: Option<String>,
 }
 
@@ -27,33 +27,55 @@ const SEVERITY: [&str; 3] = ["reject", "hold", "warning"];
 struct Reason {
     text: String,
     truncated: bool,
+    check: Option<(Option<u64>, u64)>,
 }
 
 impl Reason {
     fn render(&self, severity: &str) -> Value {
-        json!({"severity":severity,"reason":self.text,"truncated":self.truncated})
+        let mut value = json!({"severity":severity,"reason":self.text,"truncated":self.truncated});
+        if let Some((reported, limit)) = self.check {
+            value["reported"] = json!(reported);
+            value["limit"] = json!(limit);
+        }
+        value
     }
 }
 
-// Limit serialized bytes even for JSON escapes. Cut only at UTF-8 boundaries.
-fn excerpt(text: &str, mut budget: usize) -> Reason {
-    for (i, c) in text.char_indices() {
-        let bytes = match c {
+// Keep both ends. A shared prefix often hides the revision or measured count.
+// Bound the serialized size, including JSON escapes, on UTF-8 boundaries.
+fn excerpt(text: &str, budget: usize) -> Reason {
+    fn cost(c: char) -> usize {
+        match c {
             '"' | '\\' => 2,
             c if c.is_control() => 6,
             _ => c.len_utf8(),
-        };
-        if bytes > budget {
-            return Reason {
-                text: text[..i].to_owned(),
-                truncated: true,
-            };
         }
-        budget -= bytes;
     }
+    fn fit(chars: impl Iterator<Item = char>, mut bytes: usize) -> usize {
+        chars
+            .take_while(|&c| {
+                if cost(c) > bytes {
+                    return false;
+                }
+                bytes -= cost(c);
+                true
+            })
+            .map(char::len_utf8)
+            .sum()
+    }
+    let truncated = fit(text.chars(), budget) < text.len();
+    let text = if truncated {
+        let side = (budget - '…'.len_utf8()) / 2;
+        let prefix = fit(text.chars(), side);
+        let suffix = fit(text.chars().rev(), side);
+        format!("{}…{}", &text[..prefix], &text[text.len() - suffix..])
+    } else {
+        text.to_owned()
+    };
     Reason {
-        text: text.to_owned(),
-        truncated: false,
+        text,
+        truncated,
+        check: None,
     }
 }
 
@@ -121,15 +143,15 @@ impl Brief {
             reasons: Default::default(),
         };
         for (check, limit) in &release.limits {
-            match release.checks.get(check) {
-                None => cross.reasons[1]
-                    .push(excerpt(&format!("missing cross-output check {check}"), 144)),
-                Some(n) if n > limit => cross.reasons[0].push(excerpt(
-                    &format!("{check} has {n} violations, limit {limit}"),
-                    144,
-                )),
-                _ => (),
-            }
+            let count = release.checks.get(check).copied();
+            let (index, text) = match count {
+                None => (1, format!("missing cross-output check {check}")),
+                Some(n) if n > *limit => (0, format!("{check} has {n} violations, limit {limit}")),
+                _ => continue,
+            };
+            let mut reason = excerpt(&text, 144);
+            reason.check = Some((count, *limit));
+            cross.reasons[index].push(reason);
         }
         let base = excerpt(&release.base_commit, 64);
         let candidate = excerpt(&release.candidate_commit, 64);
@@ -147,6 +169,10 @@ impl Brief {
     pub fn read(&self, query: Query) -> Result<Value> {
         let limit = query.limit.unwrap_or(5);
         ensure!((1..=20).contains(&limit), "expected limit from 1 to 20");
+        ensure!(
+            query.offset == 0 || query.receipt_digest.is_some(),
+            "use the first page receipt_digest to continue"
+        );
         ensure!(
             query
                 .receipt_digest
@@ -217,7 +243,7 @@ impl Brief {
             _ => "Verify approval and current revisions before publishing.",
         };
         Ok(json!({
-            "snapshot_only":true,"verdict":self.verdict,"receipt_digest":self.receipt_digest,
+            "snapshot_only":true,"checks_and_limits":"supplied by the job, unverified","verdict":self.verdict,"receipt_digest":self.receipt_digest,
             "release_id":self.release_id,"identity":self.identity,"next_action":action,
             "outputs":self.outputs.len(),"counts":counts(all),"cross_output":cross,"output":output,
             "total":total,"offset":query.offset,"remaining":total-end,

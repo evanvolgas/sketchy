@@ -182,3 +182,19 @@ fn conflicting_json_cannot_overwrite_a_failed_check() {
     let input = r#"{"checks":[{"violations":1,"violations":0}]}"#;
     assert!(serde_json::from_str::<sketchy::arguments::Arguments>(input).is_err());
 }
+
+#[test]
+fn tiny_breaches_keep_the_measurement_and_threshold_distinct() {
+    let mut a = sample();
+    a["expected_rows"] = json!(200_000_000);
+    let p = &mut a["profiles"]["price_usd.v1"];
+    for field in ["/history/0", "/history/1", "/published"] {
+        p.pointer_mut(field).unwrap()["bins"] = json!([100_000_000, 100_000_000, 0]);
+    }
+    p["candidate"]["bins"] = json!([100_000_001, 99_999_999, 0]);
+    a["contract"]["fields"][0]["policy"]["rules"][0]["threshold"] = json!(1e-9);
+    let r = audit(&a);
+    let text = r["warnings"][0].as_str().unwrap();
+    assert!(text.contains("5e-7 percentage points"), "{text}");
+    assert!(!text.contains("0.0000"));
+}

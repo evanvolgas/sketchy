@@ -1,6 +1,6 @@
 # Review a release before publication
 
-A payment file passes its own checks. Orders pass too. Three of the payments point to missing orders. The release must stay private.
+A payment file passes its own checks. Orders pass too. The job reports three payment keys with no matching order. The release must stay private.
 
 Run these blocks in one shell from the repository root with Rust and `jq`. They use the [two-table fixture](../examples/wap/release.json). No database is required.
 
@@ -13,7 +13,7 @@ release=examples/wap/release.json
 "$sk" brief < "$release" | jq '{verdict, reasons, next_action}'
 ```
 
-The three orphan keys cause the rejection. The change in prices is a warning. A shift in prices alone would not block this release.
+The job supplied both the count of three orphan keys and the limit of zero. Sketchy applies the rule. It cannot establish that the query ran or the limit was approved. Confirm the source records and policy independently. The change in prices is a warning. A shift in prices alone would not block this release.
 
 Use `brief` to inspect the result. Use `gate release` for a CI exit code and retain the full receipt in a protected location. The publisher still has to authenticate the decision, confirm the approved policy and atomically check that the base and candidate revisions are unchanged.
 
@@ -21,7 +21,11 @@ Use `brief` to inspect the result. Use `gate release` for a CI exit code and ret
 
 Set `SKETCHY_RELEASE` to the absolute path of the trusted **request** file when starting `sketchy mcp` or `sketchy serve`. The server reads one regular file up to 16 MiB, runs the audit once and retains the brief. Restart for a different draft. The client never supplies a path. Protect local access and treat any text in reasons as untrusted.
 
-Call `release_brief` with `{}`. Ask which finding blocks the release, what evidence is missing, and which warnings can wait. The first page includes five reasons at most. Use `output` for one alias or `offset` with the previous `next_offset` to continue. Pin subsequent calls with `receipt_digest`. A passing output never overrides the overall verdict. The counts refer to findings, not affected rows.
+Call `release_brief` with `{}` and save `receipt_digest`. The first page shows up to five reasons. Counts summarize findings. A single finding may cover many rows.
+
+- To continue, send the original digest and set `offset` to the previous `next_offset`. A positive offset requires the digest. A mismatch means the snapshot changed. Start a fresh review.
+- To focus on one table, send the digest and its exact manifest alias in `output`. Aliases in this view allow up to 128 UTF-8 bytes without controls or surrounding whitespace. A passing table can belong to a rejected release. Omit `output` and reset the offset to find the blocker.
+- If a name or revision is shortened, consult the protected full receipt with the same digest. The brief never serves raw profiles.
 
 ## Is the check independent?
 
@@ -38,7 +42,7 @@ jq --arg id "$digest" '{
   jq '{release_verdict, comparisons, common_inputs}'
 ```
 
-The unit check passed, yet `shared_inputs` includes `fx`. The price warning applies to orders. Payments share that feed and show no warning. Check a transaction against a separately sourced rate before blaming the feed. The three orphan keys still block publication.
+This investigation needs the original request. It traces a local unit check on orders. It cannot verify the cross-output orphan count. The unit check passed, yet `shared_inputs` includes `fx`. The price warning applies to orders. Payments share that feed and show no warning. Check a transaction against a separately sourced rate before blaming the feed. The three orphan keys still block publication.
 
 Supply direct parents for each output and reference. Use `[]` for a known source and `null` when its origin is unknown. The graph is a declaration. Even `no_declared_overlap` cannot prove independence. Neither a shared source nor an apparently quiet downstream table establishes cause.
 

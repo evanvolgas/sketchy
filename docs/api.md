@@ -77,7 +77,7 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `shape_check` | `threshold`, `min_rows`, `original`, optional `refined` | [Bounds on the full numeric distribution gap](../examples/shape.json), with optional reconciliation of a finer recount. Each pair contains `reference` and `current` windows. |
 | `audit` | `revision`, `contract`, `tick`, `expected_rows`, `checks`, `profiles` | [Single-scope WAP decision](../examples/wap/audit.json) and evidence. |
 | `audit_release` | `base_commit`, `candidate_commit`, `manifest`, `outputs`, `limits`, `checks` | One decision across all outputs and cross-table checks. |
-| `release_brief` | Optional `output`, `offset`, `limit`, `receipt_digest` | [First blockers and counts](release.md). Only when configured at startup. CLI equivalent is `sketchy brief [QUERY.json] < release.json`. |
+| `release_brief` | Optional `output`, `offset`, `limit`. Positive offsets require `receipt_digest` | [First blockers and counts](release.md). Only when configured at startup. CLI equivalent is `sketchy brief [QUERY.json] < release.json`. |
 | `investigate_release` | `release`, original `receipt_digest`, `parents`, optional `references` | [Reproduce and challenge](release.md#is-the-check-independent) the multi-output decision. At most 128 declared nodes, 512 dependencies and 128 named comparisons. |
 | `recheck` | `audit`, `audit_id`, `current` | Recompute the result and check publisher-supplied identity. Always enforce eligibility again at commit. |
 | `mix` | `reference`, `current`, `min_trials` | Rate decomposition by group, composition, and unsupported contribution. |

@@ -151,6 +151,8 @@ fn snapshot_is_pinned_and_queries_fail_closed() {
         json!({"receipt_digest":pass["receipt_digest"]}),
         json!({"limit":0}),
         json!({"limit":21}),
+        json!({"offset":1}),
+        json!({"offset":1,"receipt_digest":null}),
         json!({"offset":usize::MAX}),
         json!({"output":"Orders"}),
     ] {
@@ -163,5 +165,49 @@ fn snapshot_is_pinned_and_queries_fail_closed() {
         let identity = r.manifest.remove("orders").unwrap();
         r.manifest.insert(alias, identity);
         assert!(Brief::new(&r).is_err());
+    }
+}
+
+#[test]
+fn long_names_keep_reported_counts_and_revision_suffixes() {
+    let mut r = example();
+    r.base_commit = "catalog".repeat(20) + "-0001";
+    r.candidate_commit = "catalog".repeat(20) + "-0002";
+    r.limits.clear();
+    r.checks.clear();
+    for (suffix, count, limit) in [
+        ("tax", Some(11), 0),
+        ("total", Some(500), 2),
+        ("units", None, 1),
+    ] {
+        let key = "📦".repeat(90) + suffix;
+        r.limits.insert(key.clone(), limit);
+        if let Some(n) = count {
+            r.checks.insert(key, n);
+        }
+    }
+    let p = read(&Brief::new(&r).unwrap(), json!({}));
+    assert!(
+        p["identity"]["base_commit"]
+            .as_str()
+            .unwrap()
+            .ends_with("-0001")
+    );
+    assert!(
+        p["identity"]["candidate_commit"]
+            .as_str()
+            .unwrap()
+            .ends_with("-0002")
+    );
+    for (i, suffix, n, limit) in [
+        (0, "tax", Some(11), 0),
+        (1, "total", Some(500), 2),
+        (2, "units", None, 1),
+    ] {
+        let reason = &p["reasons"][i];
+        assert_eq!(reason["truncated"], true);
+        assert!(reason["reason"].as_str().unwrap().contains(suffix));
+        assert_eq!(reason["reported"], json!(n));
+        assert_eq!(reason["limit"], limit);
     }
 }
