@@ -24,7 +24,7 @@ for _ in {1..120}; do
     sleep 0.25
 done
 address=$(docker port "$cid" 5432/tcp)
-[[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+[[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || exit 1
 query() {
     docker exec -i "$cid" psql -U postgres -XqAt -v ON_ERROR_STOP=1 "$@"
 }
@@ -57,7 +57,7 @@ run_case() {
     SKETCHY_PG_DSN="host=127.0.0.1 port=${address##*:} dbname=postgres user=auditjob password=$password sslmode=disable" \
        "$bin" pg-audit "$out/$scenario.job.json" > "$out/$scenario.receipt.json" || code=$?
     # Both a successful process and an explicit pass are required for a real publication.
-    if [[ "$verdict" = pass ]]; then [[ $code = 0 ]]; else [[ $code != 0 ]]; fi
+    if [[ "$verdict" = pass ]]; then [[ $code = 0 ]] || exit 1; else [[ $code != 0 ]] || exit 1; fi
     receipt=$(jq -ce --arg verdict "$verdict" --arg approved "$approved" '
         select(.verdict==$verdict and .identity.policy_digest==$approved and
                .collection.read_only==true and .collection.role=="auditjob")' "$out/$scenario.receipt.json")
@@ -66,18 +66,18 @@ SET SESSION AUTHORIZATION sk_auditor;
 SELECT sk_guard.decide(:'id'::bigint, :'r'::jsonb);
 SQL
 )
-    [[ "$observed" = "$decision" ]]
+    [[ "$observed" = "$decision" ]] || exit 1
     if [[ "$code" = 0 && "$verdict" = pass && "$observed" = recorded ]]; then
         action=$(query -v rev="$revision" -v id="$attempt" -v r="$receipt" <<'SQL'
 SET SESSION AUTHORIZATION sk_publisher;
 SELECT sk_guard.publish('orders','day42',:'rev',:'id'::bigint,:'r'::jsonb->>'audit_id');
 SQL
 )
-        [[ "$action" = applied ]]
+        [[ "$action" = applied ]] || exit 1
         expected_head='good|9|200'
     fi
     head=$(query -c 'SET ROLE sk_reader; SELECT revision,generation,price_cents FROM sk_guard.published WHERE order_id=1')
-    [[ "$head" = "$expected_head" ]]
+    [[ "$head" = "$expected_head" ]] || exit 1
     jq -cn --arg scenario "$scenario" --argjson attempt "$attempt" --arg verdict "$verdict" \
       --arg decision "$observed" --arg publish "$action" --arg visible "$head" \
       '{scenario:$scenario,attempt:$attempt,verdict:$verdict,decision:$decision,publish:$publish,
@@ -96,8 +96,8 @@ SET SESSION AUTHORIZATION sk_auditor;
 SELECT sk_guard.decide(:'id'::bigint, :'r'::jsonb);
 SQL
 )
-[[ $stale == identity_mismatch ]]
+[[ $stale == identity_mismatch ]] || exit 1
 run_case corrected good good true pass recorded
 jq -e '.collection.checks.unit_mismatches==2' "$out/swapped.receipt.json" >/dev/null
-[[ $(query -c 'SET ROLE sk_observer; SELECT count(*) FROM sk_guard.publications') = 1 ]]
-[[ $(query -c 'SET ROLE sk_reader; SELECT count(*) FROM sk_guard.published') = 1000 ]]
+[[ $(query -c 'SET ROLE sk_observer; SELECT count(*) FROM sk_guard.publications') = 1 ]] || exit 1
+[[ $(query -c 'SET ROLE sk_reader; SELECT count(*) FROM sk_guard.published') = 1000 ]] || exit 1

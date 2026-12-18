@@ -38,7 +38,7 @@ for _ in {1..60}; do
   sleep 1
 done
 SKETCHY_DEMO_PORT=$(docker port "$cid" 5432/tcp)
-[[ $SKETCHY_DEMO_PORT = 127.0.0.1:* ]]
+[[ $SKETCHY_DEMO_PORT = 127.0.0.1:* ]] || exit 1
 export SKETCHY_DEMO_PORT=${SKETCHY_DEMO_PORT##*:}
 admin() {
   docker exec -i "$cid" psql -XqAt -U postgres -d sketchy -v ON_ERROR_STOP=1 "$@"
@@ -56,7 +56,7 @@ if [[ ${SKETCHY_DEMO_PRESSURE:-0} == 1 ]]; then
 fi
 guard=${SKETCHY_DEMO_GUARD:-0}
 if [[ $guard == 1 ]]; then
-  [[ -n ${SKETCHY_DBT_POSTCHECK:-} && -n ${SKETCHY_BIN:-} ]]
+  [[ -n ${SKETCHY_DBT_POSTCHECK:-} && -n ${SKETCHY_BIN:-} ]] || exit 1
   source "$project/../pilot/guard.sh"
   guard_start
   scenarios=(failed omitted empty changed masked valid)
@@ -113,18 +113,18 @@ for scenario in "${scenarios[@]}"; do
             grant select on $schema.orders to auditor"
   [[ "$(admin -c "select has_table_privilege('builder','$schema.orders','update')
                         or has_schema_privilege('builder','$schema','create')
-                        or has_table_privilege('auditor','$schema.orders','update')")" == f ]]
+                        or has_table_privilege('auditor','$schema.orders','update')")" == f ]] || exit 1
   # Verify the database independently of dbt's reported status.
   mismatches=0
   case $scenario in
     failed|masked|changed) mismatches=2 ;;
     empty) mismatches=1000 ;;
   esac
-  [[ "$(admin -c "select count(*) from $schema.orders where window_id=42")" == "$rows" ]]
+  [[ "$(admin -c "select count(*) from $schema.orders where window_id=42")" == "$rows" ]] || exit 1
   [[ "$(admin -c "select count(*) from $schema.orders d full join input.price_ledger l using(order_id)
-                    where d.price_cents is distinct from l.price_cents")" == "$mismatches" ]]
-  [[ "$(admin -c "select has_schema_privilege('consumer','$schema','usage')")" == f ]]
-  [[ "$(admin -c 'set role consumer; select count(*) from published.orders where window_id=41')" == 1000 ]]
+                    where d.price_cents is distinct from l.price_cents")" == "$mismatches" ]] || exit 1
+  [[ "$(admin -c "select has_schema_privilege('consumer','$schema','usage')")" == f ]] || exit 1
+  [[ "$(admin -c 'set role consumer; select count(*) from published.orders where window_id=41')" == 1000 ]] || exit 1
   printf 'Verified %s draft rows, %s ledger mismatches, consumer still on window 41.\n' "$rows" "$mismatches"
   if [[ $guard == 1 ]]; then attempt=$(guard_stage); fi
   if [[ -n ${SKETCHY_DBT_POSTCHECK:-} ]]; then

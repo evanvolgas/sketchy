@@ -8,7 +8,7 @@ if [[ $# != 2 ]]; then
 fi
 bin=$1
 out=$2
-[[ -x "$bin" ]]
+[[ -x "$bin" ]] || exit 1
 scenarios=(valid failed omitted)
 if [[ -d "$out/empty" || -d "$out/masked" ]]; then scenarios+=(empty masked); fi
 if [[ -d "$out/changed" ]]; then scenarios+=(changed); fi
@@ -19,7 +19,7 @@ for scenario in "${scenarios[@]}"; do
     omitted|empty|masked) expected=hold; dbt_code=0 ;;
   esac
   dir="$out/$scenario"
-  [[ $(cat "$dir/exit_code") == "$dbt_code" ]]
+  [[ $(cat "$dir/exit_code") == "$dbt_code" ]] || exit 1
   # A regression could hold for an unrelated reason. First verify what dbt
   # actually executed, including the two superficially successful dry runs.
   jq -en --arg scenario "$scenario" --slurpfile policy "$dir/policy.json" \
@@ -46,8 +46,8 @@ for scenario in "${scenarios[@]}"; do
     '{scenario:$scenario,dbt_exit:$dbt_code,verdict,checks,holds,violations}' <<< "$report"
   jq -e --arg expected "$expected" '.verdict == $expected' <<< "$report" >/dev/null
   if [[ $expected == pass ]]; then
-    [[ $code == 0 ]]
+    [[ $code == 0 ]] || exit 1
   else
-    [[ $code != 0 ]]
+    [[ $code != 0 ]] || exit 1
   fi
 done

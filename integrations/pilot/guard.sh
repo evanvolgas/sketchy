@@ -38,26 +38,45 @@ SET SESSION AUTHORIZATION sk_auditor;
 SELECT sk_guard.decide(:'id'::bigint,:'receipt'::jsonb);
 SQL
 )
-    [[ $outcome == recorded ]]
+    if [[ $scenario == empty ]]; then
+        # The independent manifest still requires 1,000 rows. The guard
+        # revokes this attempt before a verdict can be stored.
+        [[ $verdict == reject && $outcome == identity_mismatch ]] || exit 1
+        local revoked
+        revoked=$(admin -v id="$attempt" -v receipt="$receipt" <<'SQL'
+SELECT a.revoked_at IS NOT NULL AND a.verdict IS NULL AND h.active_attempt IS NULL
+    AND r.row_count=0 AND jsonb_extract_path_text(:'receipt'::jsonb,'identity','expected_rows')='1000'
+    AND r.digest=jsonb_extract_path_text(:'receipt'::jsonb,'identity','candidate_digest')
+    AND a.policy_digest=jsonb_extract_path_text(:'receipt'::jsonb,'identity','policy_digest')
+FROM sk_guard.attempts a JOIN sk_guard.heads h USING (dataset,scope)
+JOIN sk_guard.revisions r ON (a.dataset,a.scope,a.candidate)=(r.dataset,r.scope,r.revision)
+WHERE a.attempt=:'id'::bigint;
+SQL
+)
+        [[ $revoked == t ]] || exit 1
+    else
+        [[ $outcome == recorded ]] || exit 1
+    fi
     if [[ $verdict == pass ]]; then
-        [[ $scenario == valid && $code == 0 ]]
+        [[ $scenario == valid && $code == 0 ]] || exit 1
         action=$(admin -v id="$attempt" -v receipt="$receipt" -v candidate="$schema" <<'SQL'
 SET SESSION AUTHORIZATION sk_publisher;
 SELECT sk_guard.publish('orders','demo',:'candidate',:'id'::bigint,:'receipt'::jsonb->>'audit_id');
 SQL
 )
-        [[ $action == applied ]]
+        [[ $action == applied ]] || exit 1
     fi
     visible=$(admin -c "SET ROLE sk_reader; SELECT revision, generation, count(*) FROM sk_guard.published GROUP BY 1,2")
     admin -v dataset=orders -v scope=demo -v attempt="$attempt" \
       < "$project/../pilot/visible.sql" > "$dest/visible.json"
     if [[ $scenario == valid ]]; then
-        [[ -s "$dest/visible.json" ]]
-        [[ $visible == 'draft_42|2|1000' ]]
+        [[ -s "$dest/visible.json" ]] || exit 1
+        [[ $visible == 'draft_42|2|1000' ]] || exit 1
     else
-        [[ ! -s "$dest/visible.json" ]]
-        [[ $visible == 'visible_41|1|1000' ]]
+        [[ ! -s "$dest/visible.json" ]] || exit 1
+        [[ $visible == 'visible_41|1|1000' ]] || exit 1
     fi
     jq -cn --arg scenario "$scenario" --arg verdict "$verdict" --arg action "$action" --arg visible "$visible" \
-        '{scenario:$scenario,verdict:$verdict,publication:$action,visible:$visible}' | tee -a "$out/publications.jsonl"
+        --arg decision "$outcome" '{scenario:$scenario,verdict:$verdict,guard:$decision,publication:$action,visible:$visible}' |
+        tee -a "$out/publications.jsonl"
 }

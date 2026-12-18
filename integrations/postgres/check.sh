@@ -52,6 +52,7 @@ visible() {
     query -c "SET ROLE sk_reader; SELECT revision,generation,price_cents FROM sk_guard.published WHERE order_id=1"
 }
 expect "$(visible)" "old|8|199"
+must_fail "SET ROLE sk_auditor; SELECT sk_guard.begin_audit('orders','day42','old')" 'candidate already visible'
 must_fail 'SET ROLE sk_reader; SELECT * FROM sk_guard.revisions' 'permission denied'
 must_fail 'SET ROLE sk_publisher; DELETE FROM sk_guard.heads' 'permission denied'
 must_fail 'SET ROLE sk_writer; UPDATE sk_guard.revisions SET payload=NULL' 'permission denied'
@@ -166,6 +167,9 @@ SQL
 )" wrong_auditor
 expect "$(record "$c" "$good")" recorded
 expect "$(record "$c" "$good")" already_recorded
+# Vary one publish argument on an otherwise active pass.
+expect "$(publish "$c" "$(jq -c '.audit_id=("0"*64)' <<<"$good")")" held
+expect "$(publish "$c" "$(jq -c '.identity.candidate_revision="swapped"' <<<"$good")")" held
 d=$(reserve good)
 expect "$(publish "$c" "$good")" held
 expect "$(record "$c" "$good")" inactive
@@ -210,6 +214,40 @@ expect "$(publish "$id" "$good")" held
 expect "$(record "$id" "$good")" inactive
 echo "Supersession, mismatched evidence, revocation and policy restoration checks passed"
 
+# Rotate approval while a publisher waits for the head. An advisory lock
+# signals readiness. Only commit after PostgreSQL confirms the overlap.
+id=$(reserve good)
+expect "$(record "$id" "$good")" recorded
+session policy_job -v "approved=$approved" >"$results/p1" <<'SQL' &
+BEGIN;
+SET LOCAL statement_timeout='10s';
+SELECT sk_guard.configure('orders','day42',:'approved',300);
+SELECT pg_advisory_xact_lock(8172);
+DO $$
+BEGIN
+    WHILE NOT EXISTS (
+        SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+    ) LOOP
+        PERFORM pg_sleep(0.02);
+    END LOOP;
+END
+$$;
+COMMIT;
+SQL
+rotation=$!
+for _ in {1..80}; do
+    ready=$(query -c "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND objid=8172 AND granted)")
+    if [[ $ready == t ]]; then break; fi
+    sleep 0.05
+done
+expect "$ready" t
+outcome=$(publish "$id" "$good")
+wait "$rotation"
+expect "$outcome" held
+expect "$(visible)" "old|8|199"
+expect "$(query -c 'SET ROLE sk_observer; SELECT count(*) FROM sk_guard.publications')" 0
+echo "Policy rotation blocked a waiting publisher"
+
 configure "$approved" 2
 id=$(reserve good)
 expect "$(record "$id" "$good")" recorded
@@ -243,6 +281,22 @@ done
 query -c "ALTER ROLE renamed_auditor RENAME TO audit_job; REVOKE sk_publisher FROM audit_job,policy_job"
 expect "$(visible)" "old|8|199"
 echo "A writer, authority or auditor could not publish its own decision"
+# Normal version changes also cancel the attempt. To exercise each backstop
+# independently, inject inconsistent fixture state and roll it all back.
+for field in generation policy_generation; do
+    result=$(query -v field="$field" -v id="$id" -v key="$(jq -er .audit_id <<<"$good")" <<'SQL'
+BEGIN;
+UPDATE sk_guard.heads SET :"field"=:"field"+1
+    WHERE dataset='orders' AND scope='day42' AND active_attempt=:'id'::bigint
+    RETURNING active_attempt;
+SET SESSION AUTHORIZATION publish_job;
+SELECT sk_guard.publish('orders','day42','good',:'id',:'key');
+ROLLBACK;
+SQL
+)
+    expect "$result" "$(printf '%s\nheld' "$id")"
+    expect "$(visible)" "old|8|199"
+done
 # Rollback after calling publish leaves neither a pointer change nor a receipt.
 result=$(session publish_job -v "attempt=$id" -v "receipt=$good" <<'SQL'
 BEGIN;
@@ -271,6 +325,6 @@ expect "$(query -c "SET ROLE sk_observer;
     SELECT approved_by,started_by,decided_by,published_by,length(receipt_digest),a.policy_generation
     FROM sk_guard.publications JOIN sk_guard.attempts a USING (dataset,scope,attempt)
     JOIN sk_guard.authorizations USING (dataset,scope,policy_generation,policy_digest)
-    WHERE a.attempt=$id")" 'policy_job|audit_job|audit_job|publish_job|64|5'
+    WHERE a.attempt=$id")" 'policy_job|audit_job|audit_job|publish_job|64|6'
 echo "Verified policy, audit and publisher sessions for the committed generation"
 echo "Applied generation 9 once, reader sees exactly 1000 rows"

@@ -37,7 +37,7 @@ for _ in {1..60}; do
   sleep 1
 done
 port=$(docker port "$cid" 5432/tcp)
-[[ $port = 127.0.0.1:* ]]
+[[ $port = 127.0.0.1:* ]] || exit 1
 secret=$(openssl rand -hex 24)
 SKETCHY_DEMO_AUDITOR_PASSWORD=$secret DBT_ENV_SECRET_DEMO_PASSWORD=$(openssl rand -hex 24) \
   docker exec -i -e DBT_ENV_SECRET_DEMO_PASSWORD -e SKETCHY_DEMO_AUDITOR_PASSWORD "$cid" \
@@ -57,15 +57,15 @@ audit() {
   SKETCHY_PG_DSN="host=127.0.0.1 port=${port##*:} dbname=sketchy user=auditor password=$secret sslmode=disable" \
     "$SKETCHY_BIN" pg-audit "$job" "$policy" "$dir" 0 >"$work/$label.json" 2>"$work/$label.err" || code=$?
   if [[ $expected == error ]]; then
-    [[ $code != 0 && ! -s "$work/$label.json" ]]
+    [[ $code != 0 && ! -s "$work/$label.json" ]] || exit 1
     grep -Fq "$6" "$work/$label.err"
     echo "$label blocked by schema validation"
     return
   fi
   if [[ $expected == pass ]]; then
-    [[ $code == 0 ]]
+    [[ $code == 0 ]] || exit 1
   else
-    [[ $code != 0 ]]
+    [[ $code != 0 ]] || exit 1
   fi
   jq -ce --arg label "$label" --arg expected "$expected" '
     select(.verdict==$expected and .collection.read_only) |
@@ -92,7 +92,7 @@ for dir in "$valid" "$omitted"; do
   expected=pass
   if [[ $name == omitted ]]; then expected=hold; fi
   audit "$name" "$expected" "$dir" "$dir/policy.json" "$dir/job.json"
-  [[ $(approved "$dir") == "$(jq -er .identity.policy_digest "$work/$name.json")" ]]
+  [[ $(approved "$dir") == "$(jq -er .identity.policy_digest "$work/$name.json")" ]] || exit 1
   jq '.tests |= map(select(endswith(".unique_order_keys")))' "$dir/policy.json" > "$work/$name-policy.json"
   audit "$name-short" pass "$dir" "$work/$name-policy.json" "$dir/job.json"
   differs "$name" "$name-short"
@@ -119,14 +119,14 @@ SET SESSION AUTHORIZATION sk_auditor;
 SELECT sk_guard.decide(:'id'::bigint,:'receipt'::jsonb);
 SQL
 )
-  [[ $decision == "$3" ]]
+  [[ $decision == "$3" ]] || exit 1
 }
 record_attempt hold "$omitted/policy.json" recorded
 record_attempt pass "$work/omitted-policy.json" identity_mismatch
-[[ $(sql "SET ROLE sk_reader; SELECT DISTINCT revision FROM sk_guard.published") == visible_41 ]]
+[[ $(sql "SET ROLE sk_reader; SELECT DISTINCT revision FROM sk_guard.published") == visible_41 ]] || exit 1
 echo "Guard refused the weaker test agreement and kept the prior release visible."
 jq '.tests |= reverse' "$valid/policy.json" > "$work/reordered.json"
-[[ $(approved "$valid") == "$("$SKETCHY_BIN" pg-policy "$valid/job.json" "$work/reordered.json" | jq -er .policy_digest)" ]]
+[[ $(approved "$valid") == "$("$SKETCHY_BIN" pg-policy "$valid/job.json" "$work/reordered.json" | jq -er .policy_digest)" ]] || exit 1
 
 # Preserve the row count and change a single historical bin after approval.
 # Only this disposable fixture uses the preceding run as a trusted reference.

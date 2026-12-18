@@ -17,9 +17,9 @@ code=0
 jq -ce '{verdict,dbt:.collection.dbt.verdict,checks:.collection.checks,holds,violations}' "$dir/receipt.json"
 jq -e --arg expected "$expected" '.verdict==$expected and .collection.read_only and .collection.ledger_rows==1000' "$dir/receipt.json" >/dev/null
 if [[ $expected == pass ]]; then
-  [[ $code == 0 ]]
+  [[ $code == 0 ]] || exit 1
 else
-  [[ $code != 0 ]]
+  [[ $code != 0 ]] || exit 1
 fi
 if [[ $SKETCHY_DBT_SCENARIO == changed ]]; then
   jq -e '.collection.dbt.verdict=="pass" and .collection.checks.unit_mismatches==2 and

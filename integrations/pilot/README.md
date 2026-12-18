@@ -16,7 +16,7 @@ For real dbt builds against disposable PostgreSQL, continue with Bash, Docker, j
 ```sh
 out=$(mktemp -d)/builds
 bash integrations/pilot/demo.sh "$out"
-jq -c '{scenario,verdict,publication,visible}' "$out/publications.jsonl"
+jq -c '{scenario,verdict,guard,publication,visible}' "$out/publications.jsonl"
 jq '.collection.differences' "$out/changed/receipt.json"
 jq '.events' "$out/close-result.json" "$out/if-still-blocked.json"
 ```
@@ -29,6 +29,8 @@ jq '.events' "$out/close-result.json" "$out/if-still-blocked.json"
 | Swap after tests | Pass | Reject | Window 41 |
 | Test hid two errors | Hold | Reject | Window 41 |
 | Correction | Pass | Pass | Window 42 |
+
+`verdict` comes from the auditor. `guard` tells you whether PostgreSQL accepted the receipt. The empty draft contains zero rows while the manifest requires 1,000. PostgreSQL returns `identity_mismatch` and revokes the attempt. For the other five builds it records the verdict. Only the correction can advance the reader.
 
 The swap shows `wrong_values: 2`, zero net change and 200 cents of absolute differences. The [journal](observe.sh) records one scheduled close across six attempts. The correction produces no events. If the swap persisted at close, the preview proposes one owner notice. Nothing is sent.
 
