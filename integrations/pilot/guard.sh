@@ -8,10 +8,10 @@ guard_start() {
     admin -v approved="$approved" <<'SQL' >/dev/null
 SELECT jsonb_agg(jsonb_build_object('order_id',order_id,'price_cents',price_cents) ORDER BY order_id)::text AS payload FROM published.orders
 \gset
-SET ROLE sk_writer;
+SET SESSION AUTHORIZATION sk_writer;
 SELECT sk_guard.stage('orders','demo','visible_41',41,:'payload'::jsonb);
-RESET ROLE;
-SET ROLE sk_authority;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION sk_authority;
 SELECT sk_guard.bootstrap('orders','demo','visible_41',1,:'approved',300);
 SQL
 }
@@ -21,20 +21,20 @@ guard_stage() {
     admin -v candidate="$schema" -v approved="$approved" <<'SQL' >/dev/null
 SELECT COALESCE(jsonb_agg(jsonb_build_object('order_id',order_id,'price_cents',price_cents) ORDER BY order_id),'[]'::jsonb)::text AS payload FROM :"candidate".orders
 \gset
-SET ROLE sk_writer;
+SET SESSION AUTHORIZATION sk_writer;
 SELECT sk_guard.stage('orders','demo',:'candidate',42,:'payload'::jsonb);
-RESET ROLE;
-SET ROLE sk_authority;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION sk_authority;
 SELECT sk_guard.configure('orders','demo',:'approved',300);
 SQL
-    admin -c "SET ROLE sk_auditor; SELECT sk_guard.begin_audit('orders','demo','$schema')"
+    admin -c "SET SESSION AUTHORIZATION sk_auditor; SELECT sk_guard.begin_audit('orders','demo','$schema')"
 }
 guard_commit() {
     local receipt verdict outcome action=skipped visible
     receipt=$(jq -ce . "$dest/receipt.json")
     verdict=$(jq -er .verdict <<<"$receipt")
     outcome=$(admin -v id="$attempt" -v receipt="$receipt" <<'SQL'
-SET ROLE sk_auditor;
+SET SESSION AUTHORIZATION sk_auditor;
 SELECT sk_guard.decide(:'id'::bigint,:'receipt'::jsonb);
 SQL
 )
@@ -42,7 +42,7 @@ SQL
     if [[ $verdict == pass ]]; then
         [[ $scenario == valid && $code == 0 ]]
         action=$(admin -v id="$attempt" -v receipt="$receipt" -v candidate="$schema" <<'SQL'
-SET ROLE sk_publisher;
+SET SESSION AUTHORIZATION sk_publisher;
 SELECT sk_guard.publish('orders','demo',:'candidate',:'id'::bigint,:'receipt'::jsonb->>'audit_id');
 SQL
 )

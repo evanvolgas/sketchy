@@ -115,7 +115,7 @@ record_attempt() {
   audit reserved "$1" "$omitted" "$2" "$work/reserved-job.json"
   jq -e --argjson id "$attempt" '.collection.attempt_id==$id' "$work/reserved.json" >/dev/null
   decision=$(admin -v id="$attempt" -v receipt="$(jq -ce . "$work/reserved.json")" <<'SQL'
-SET ROLE sk_auditor;
+SET SESSION AUTHORIZATION sk_auditor;
 SELECT sk_guard.decide(:'id'::bigint,:'receipt'::jsonb);
 SQL
 )

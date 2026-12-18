@@ -24,7 +24,8 @@ query < guard.sql
 query -c 'CREATE ROLE policy_job LOGIN IN ROLE sk_authority;
           CREATE ROLE writer_job LOGIN IN ROLE sk_writer;
           CREATE ROLE audit_job LOGIN IN ROLE sk_auditor;
-          CREATE ROLE publish_job LOGIN IN ROLE sk_publisher;'
+          CREATE ROLE publish_job LOGIN IN ROLE sk_publisher;
+          CREATE ROLE second_auditor LOGIN IN ROLE sk_auditor;'
 session() {
     local principal=$1
     shift
@@ -158,6 +159,11 @@ echo "Rust rejected swapped prices and held missing checks, reader still sees ge
 
 c=$(reserve good)
 good=$(gate good pass)
+# A second credential with the same grant cannot decide the reserved attempt.
+expect "$(session second_auditor -v "attempt=$c" -v "receipt=$good" <<'SQL'
+SELECT sk_guard.decide(:'attempt'::bigint, :'receipt'::jsonb);
+SQL
+)" wrong_auditor
 expect "$(record "$c" "$good")" recorded
 expect "$(record "$c" "$good")" already_recorded
 d=$(reserve good)
@@ -208,7 +214,7 @@ configure "$approved" 2
 id=$(reserve good)
 expect "$(record "$id" "$good")" recorded
 # Start the publisher transaction before expiry, evaluate its guard after expiry.
-result=$(query -v "attempt=$id" -v "receipt=$good" <<'SQL'
+result=$(session publish_job -v "attempt=$id" -v "receipt=$good" <<'SQL'
 BEGIN;
 SET LOCAL ROLE sk_publisher;
 SELECT pg_sleep(2.1);
@@ -225,8 +231,20 @@ configure "$approved" 300
 id=$(reserve good)
 good=$(gate good pass)
 expect "$(record "$id" "$good")" recorded
+# Overlapping role grants, SET ROLE and a login rename must not erase identity.
+query -c "GRANT sk_publisher TO audit_job,policy_job; ALTER ROLE audit_job RENAME TO renamed_auditor"
+for actor in renamed_auditor policy_job postgres; do
+    expect "$(session "$actor" -v id="$id" -v key="$(jq -r .audit_id <<<"$good")" <<'SQL'
+SET ROLE sk_publisher;
+SELECT sk_guard.publish('orders','day42','good',:'id',:'key');
+SQL
+)" role_conflict
+done
+query -c "ALTER ROLE renamed_auditor RENAME TO audit_job; REVOKE sk_publisher FROM audit_job,policy_job"
+expect "$(visible)" "old|8|199"
+echo "A writer, authority or auditor could not publish its own decision"
 # Rollback after calling publish leaves neither a pointer change nor a receipt.
-result=$(query -v "attempt=$id" -v "receipt=$good" <<'SQL'
+result=$(session publish_job -v "attempt=$id" -v "receipt=$good" <<'SQL'
 BEGIN;
 SET LOCAL ROLE sk_publisher;
 SELECT sk_guard.publish('orders','day42','good',:'attempt'::bigint,:'receipt'::jsonb->>'audit_id');

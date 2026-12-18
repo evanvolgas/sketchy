@@ -6,11 +6,18 @@ SET LOCAL ROLE sk_owner;
 SET LOCAL search_path = pg_catalog, sk_guard, pg_temp;
 REVOKE ALL ON SCHEMA sk_guard FROM PUBLIC;
 
+-- Keep the login's object ID even if it changes its name or uses SET ROLE.
+CREATE FUNCTION sk_guard.actor() RETURNS oid LANGUAGE sql STABLE
+SET search_path = pg_catalog, sk_guard, pg_temp AS $$
+    SELECT oid FROM pg_roles WHERE rolname=session_user
+$$;
+
 CREATE TABLE sk_guard.revisions (
     dataset text NOT NULL CHECK (btrim(dataset) <> ''),
     scope text NOT NULL CHECK (btrim(scope) <> ''),
     revision text NOT NULL CHECK (btrim(revision) <> ''),
     tick bigint NOT NULL CHECK (tick >= 0),
+    staged_by_id oid NOT NULL DEFAULT sk_guard.actor(),
     staged_by name NOT NULL DEFAULT session_user,
     staged_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'array'),
@@ -43,6 +50,7 @@ CREATE TABLE sk_guard.authorizations (
     policy_digest text NOT NULL,
     ttl_seconds integer NOT NULL,
     require_attempt boolean NOT NULL,
+    approved_by_id oid NOT NULL DEFAULT sk_guard.actor(),
     approved_by name NOT NULL DEFAULT session_user,
     approved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (dataset, scope, policy_generation)
@@ -68,6 +76,7 @@ CREATE TABLE sk_guard.attempts (
     base_generation bigint NOT NULL,
     policy_digest text NOT NULL,
     policy_generation bigint NOT NULL,
+    started_by_id oid NOT NULL DEFAULT sk_guard.actor(),
     started_by name NOT NULL DEFAULT session_user,
     started_at timestamptz NOT NULL,
     expires_at timestamptz NOT NULL,
@@ -97,6 +106,7 @@ CREATE TABLE sk_guard.publications (
     scope text NOT NULL,
     generation bigint NOT NULL,
     published_at timestamptz NOT NULL,
+    published_by_id oid NOT NULL DEFAULT sk_guard.actor(),
     published_by name NOT NULL DEFAULT session_user,
     FOREIGN KEY (dataset, scope, attempt) REFERENCES sk_guard.attempts (dataset, scope, attempt),
     UNIQUE (dataset, scope, generation)
@@ -208,6 +218,7 @@ BEGIN
     SELECT * INTO h FROM sk_guard.heads WHERE active_attempt=id FOR UPDATE;
     IF NOT FOUND THEN RETURN 'inactive'; END IF;
     SELECT * INTO STRICT a FROM sk_guard.attempts WHERE attempt=id;
+    IF a.started_by_id IS DISTINCT FROM sk_guard.actor() THEN RETURN 'wrong_auditor'; END IF;
     SELECT * INTO STRICT r FROM sk_guard.revisions
         WHERE (dataset,scope,revision)=(a.dataset,a.scope,a.candidate);
     IF (h.require_attempt AND receipt #> '{collection,attempt_id}' IS DISTINCT FROM to_jsonb(a.attempt))
@@ -253,6 +264,16 @@ BEGIN
        OR a.revoked_at IS NOT NULL OR h.generation<>a.base_generation
        OR h.revision<>a.base_revision OR h.policy_generation<>a.policy_generation
        OR h.policy_digest<>a.policy_digest THEN RETURN 'held'; END IF;
+    -- The head is locked and its policy epoch still matches the audit.
+    -- Job labels in the receipt cannot substitute for distinct login roles.
+    IF NOT EXISTS (
+        SELECT FROM sk_guard.revisions r JOIN sk_guard.authorizations z USING (dataset,scope)
+        WHERE (r.dataset,r.scope,r.revision)=(d,s,rev) AND z.policy_generation=a.policy_generation
+          AND z.policy_digest=a.policy_digest
+          AND (SELECT count(DISTINCT actor_id) FROM unnest(ARRAY[
+              r.staged_by_id,z.approved_by_id,a.started_by_id,sk_guard.actor()
+          ]) AS actors(actor_id))=4
+    ) THEN RETURN 'role_conflict'; END IF;
     ts := clock_timestamp();
     IF ts >= a.expires_at THEN RETURN 'expired'; END IF;
     UPDATE sk_guard.heads
