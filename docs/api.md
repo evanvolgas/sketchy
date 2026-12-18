@@ -86,7 +86,7 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `mix` | `reference`, `current`, `min_trials` | Rate decomposition by group, composition, and unsupported contribution. |
 | `relationships` | `history`, `current`, optional `offset`, `limit` | [Exact patterns in trusted rows](diagnostics.md#did-the-payment-methods-add-up), draft exceptions and unsupported counts. |
 | `pca_fit` | `series`, `history`, optional `context`, `alpha`, `components` | [Frozen multivariate model](diagnostics.md#do-ordinary-numbers-look-unusual-together) and holdout results or blockers. |
-| `pca_score` | `series`, `model`, `windows` | Later scores, unusual combinations and feature contributions. No model updates. |
+| `pca_score` | `series`, `model`, `windows`, optional `compact` | Per-tick scores and contributions or a summary of consecutive reviews. No model updates. |
 | `embedding_fit` | `space`, `vectors`, optional `projections`, `bins`, `seed`, `shard_id` | [Fixed layout and reference](diagnostics.md#did-embeddings-collapse). Use local JSONL for large or sensitive inputs. |
 | `embedding_profile` | `layout`, `space`, either `vectors` with optional `shard_id` or `shards` with `disjoint:true` | Counts and direction summaries, with unique IDs required for merging. |
 | `embedding_compare` | `layout`, `reference`, `current` | Check `direction_support`. Use `scores` and `context` to build matched panel observations. |

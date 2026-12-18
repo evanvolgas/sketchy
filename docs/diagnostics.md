@@ -50,6 +50,10 @@ The first day is `within_limits`. The second requests `review`. Principal compon
 
 Use 2–32 aligned measurements over 80–4,096 consecutive trusted windows. The first half fits the model. The next quarter sets a cutoff from observed scores. The final quarter reports how often it would have flagged. An `insufficient` fit returns blockers and no model. Keep the returned model intact. Score only later windows in the same units, in small batches for MCP and HTTP.
 
+For longer batches add `compact:true` to `pca_score`. The `review` summary counts every flag, groups adjacent flags and shows the five latest runs plus the strongest score across all runs. A single spike counts immediately. Gaps split runs. `unscored_between` counts skipped ticks, which can be intentional with contexts. A run may include several unrelated failures. Counts apply only to this batch. For contributions, send the ticks of interest again under the same model with `compact` omitted.
+
+**A review rate is different from an interruption budget.** Even a 1% review rule can return more than seven findings in 720 clean hours. Measure the workload on later windows, including long quiet stretches. Requiring two breaches before recording anything can hide an entire one-hour outage. Keep first-window evidence and [test routing separately](../examples/README.md#would-the-winner-miss-a-shorter-incident).
+
 **Rates depend on sample size.** Ten purchases out of 100 and 1,000 out of 10,000 both give 10%. The first rate is noisier. To separate known conditions, set `context` on every history row and select a matching top-level `context` on `pca_fit`. Use that same label on future rows. Choose labels before inspecting scores, verify both ends of any size band and monitor volume separately. The caller owns the labels. The model does no automatic seasonal adjustment.
 
 ## Did embeddings collapse?

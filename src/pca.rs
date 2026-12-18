@@ -83,6 +83,9 @@ pub struct PcaScore {
     /// 1–2048 increasing ticks after the fit. Gaps are allowed. No adaptation.
     /// Split long requests into batches using the same model for MCP and HTTP.
     pub windows: Vec<Summary>,
+    /// Return recent consecutive review runs within this batch instead of per-tick contributions.
+    #[serde(default)]
+    pub compact: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -174,7 +177,10 @@ pub struct ScoreReport {
     normalizers: Metrics,
     pub calibration_ticks: usize,
     pub min_p_value: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<Value>,
     limitations: &'static str,
 }
 
@@ -651,6 +657,46 @@ impl PcaFit {
     }
 }
 
+// Count every flag, including isolated changes. A gap is not evidence of
+// recovery, and two changes in the same run may have different causes.
+fn review(decisions: &[Decision]) -> Value {
+    fn peak(rows: &[Decision]) -> Value {
+        let mut top = &rows[0];
+        for d in rows {
+            if d.score > top.score {
+                top = d;
+            }
+        }
+        json!({"tick":top.tick,"score":top.score,"p_value":top.p_value,"dominant":top.dominant})
+    }
+    let mut recent = Vec::new();
+    let mut flagged = 0;
+    let mut runs = 0;
+    for group in decisions
+        .chunk_by(|a, b| a.flagged == b.flagged && b.tick - a.tick == 1)
+        .rev()
+    {
+        if !group[0].flagged {
+            continue;
+        }
+        runs += 1;
+        flagged += group.len();
+        if recent.len() < 5 {
+            recent.push(
+                json!({"first":group[0].tick,"last":group.last().unwrap().tick,
+                "windows":group.len(),"peak":peak(group)}),
+            );
+        }
+    }
+    recent.reverse();
+    let first = decisions[0].tick;
+    let last = decisions.last().unwrap().tick;
+    json!({"batch_only":true,"first":first,"last":last,"windows":decisions.len(),
+        "unscored_between":last-first-(decisions.len()-1) as u64,
+        "flagged":flagged,"runs":runs,"omitted_runs":runs-recent.len(),
+        "peak":(flagged>0).then(||peak(decisions)), "recent":recent})
+}
+
 impl PcaScore {
     pub fn run(self) -> Result<ScoreReport> {
         let state = &self.model.state;
@@ -667,7 +713,7 @@ impl PcaScore {
             "expected same series and 1..2048 increasing ticks after the frozen PCA history"
         );
         validate_rows(&self.windows, &state.features)?;
-        let decisions = self
+        let decisions: Vec<Decision> = self
             .windows
             .iter()
             .map(|r| {
@@ -694,7 +740,8 @@ impl PcaScore {
             normalizers: state.normalizers,
             calibration_ticks: n,
             min_p_value: 1. / (n + 1) as f64,
-            decisions,
+            review: self.compact.then(|| review(&decisions)),
+            decisions: if self.compact { Vec::new() } else { decisions },
             limitations: LIMITS,
         })
     }

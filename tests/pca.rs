@@ -417,3 +417,46 @@ fn excluded_contexts_still_require_valid_history_and_never_count_as_support() {
         assert!(f["model"].is_null());
     }
 }
+
+#[test]
+fn compact_keeps_first_flags_and_global_peak_without_joining_across_gaps() {
+    let f = invoke("pca_fit", line(80)).unwrap();
+    let bad = |t| pair(t, 1., 4.);
+    let mut rows = vec![
+        pair(80, 1., -100.),
+        bad(81),
+        bad(83),
+        pair(84, 1., 10.),
+        bad(85),
+    ];
+    let compact = |rows: &[Value]| {
+        invoke(
+            "pca_score",
+            json!({"series":"sales","model":f["model"],"windows":rows,"compact":true}),
+        )
+        .unwrap()
+    };
+    let first = compact(&rows);
+    assert!(first.get("decisions").is_none());
+    let r = &first["review"];
+    assert_eq!(r["runs"], 3);
+    assert_eq!(r["flagged"], 4);
+    assert_eq!(r["unscored_between"], 1);
+    assert_eq!(r["recent"][0]["first"], 80);
+    assert_eq!(r["recent"][0]["last"], 81);
+    assert_eq!(r["recent"][1]["first"], 83);
+    assert_eq!(r["recent"][1]["last"], 83);
+    for t in 86..2000 {
+        rows.push(if t % 2 == 0 { pair(t, 1., 10.) } else { bad(t) });
+    }
+    let summary = compact(&rows);
+    let r = &summary["review"];
+    assert_eq!(r["recent"].as_array().unwrap().len(), 5);
+    assert_eq!(r["recent"][4]["last"], 1999);
+    assert_eq!(r["omitted_runs"], 955);
+    assert_eq!(r["peak"]["tick"], 80);
+    assert!(summary.to_string().len() < 3000);
+    let quiet = compact(&[pair(80, 1., 10.)]);
+    assert_eq!(quiet["review"]["runs"], 0);
+    assert!(quiet["review"]["peak"].is_null());
+}
