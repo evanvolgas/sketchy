@@ -205,3 +205,38 @@ fn one_active_tender_per_order_cannot_teach_a_sum() {
     let out = discover(history, draft);
     assert_eq!(check(&out, "sum", &["a", "b", "t"])["violations"], 1);
 }
+
+#[test]
+fn declared_mapping_direction_distinguishes_unknown_keys_from_wrong_values() {
+    let history=(0..80).map(|i|json!({"country":(["A","B"][i%2]),"currency":(["USD","GBP"][i%2]),"unique":format!("row-{i}")})).collect::<Vec<_>>();
+    let mut args =
+        json!({"history":history,"current":[{"country":"C","currency":"USD","unique":"new"}]});
+    let run = |v: &Value| invoke("relationships", v.clone()).unwrap();
+    assert_eq!(run(&args)["status"], "review");
+    args["mapping_directions"] = json!([["country", "currency"]]);
+    let unseen = run(&args);
+    assert_eq!(unseen["status"], "inconclusive");
+    assert_eq!(unseen["validated"], 1);
+    assert_eq!(unseen["suggestions"][0]["unsupported"], 1);
+    assert_eq!(unseen["affected_rows"], 0);
+    args["current"][0]["country"] = json!("B");
+    assert_eq!(run(&args)["affected_rows"], 1);
+    args["current"][0]["country"] = json!("A");
+    args["mapping_directions"] = json!([["unique", "country"]]);
+    let unsupported = run(&args);
+    assert_eq!(unsupported["validated"], 2);
+    assert_eq!(
+        unsupported["unverified_directions"],
+        json!([["unique", "country"]])
+    );
+    assert_eq!(unsupported["status"], "inconclusive");
+    for bad in [
+        json!([["missing", "country"]]),
+        json!([["country", "country"]]),
+        json!([["country", "currency"], ["currency", "country"]]),
+        json!([["country", "currency"], ["country", "currency"]]),
+    ] {
+        args["mapping_directions"] = bad;
+        assert!(invoke("relationships", args.clone()).is_err());
+    }
+}

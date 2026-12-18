@@ -455,7 +455,11 @@ fn compact_keeps_first_flags_and_global_peak_without_joining_across_gaps() {
     assert_eq!(r["recent"][4]["last"], 1999);
     assert_eq!(r["omitted_runs"], 955);
     assert_eq!(r["peak"]["tick"], 80);
-    assert!(summary.to_string().len() < 3000);
+    let flags = r["flags_in_input_order"].as_str().unwrap();
+    assert_eq!(flags.len(), rows.len());
+    assert!(flags.starts_with("11101"));
+    assert_eq!(flags.matches('1').count(), 961);
+    assert!(summary.to_string().len() < 4096);
     let quiet = compact(&[pair(80, 1., 10.)]);
     assert_eq!(quiet["review"]["runs"], 0);
     assert!(quiet["review"]["peak"].is_null());

@@ -84,7 +84,7 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `recheck_release` | `release`, `current` | Compare a replay against [publisher requirements and the retained receipt](release.md#could-someone-relax-the-rule). |
 | `recheck` | `audit`, `audit_id`, `current` | Recompute the result and check publisher-supplied identity. Always enforce eligibility again at commit. |
 | `mix` | `reference`, `current`, `min_trials` | Rate decomposition by group, composition, and unsupported contribution. |
-| `relationships` | `history`, `current`, optional `offset`, `limit` | [Exact patterns in trusted rows](diagnostics.md#did-the-payment-methods-add-up), draft exceptions and unsupported counts. |
+| `relationships` | `history`, `current`, optional `offset`, `limit`, [`mapping_directions`](diagnostics.md#which-column-is-the-key) | [Exact patterns in trusted rows](diagnostics.md#did-the-payment-methods-add-up), draft exceptions and unsupported counts. |
 | `pca_fit` | `series`, `history`, optional `context`, `alpha`, `components` | [Frozen multivariate model](diagnostics.md#do-ordinary-numbers-look-unusual-together) and holdout results or blockers. |
 | `pca_score` | `series`, `model`, `windows`, optional `compact` | Per-tick scores and contributions or a summary of consecutive reviews. No model updates. |
 | `embedding_fit` | `space`, `vectors`, optional `projections`, `bins`, `seed`, `shard_id` | [Fixed layout and reference](diagnostics.md#did-embeddings-collapse). Use local JSONL for large or sensitive inputs. |

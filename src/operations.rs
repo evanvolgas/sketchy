@@ -140,7 +140,7 @@ operations! {
     "embedding_compare": crate::embedding::EmbeddingCompare =>
         "Compare embedding summaries on one frozen layout. Inspect zero vectors, magnitudes, concentration and projected direction changes. Advisory only.",
     "relationships": crate::relationships::Relationships =>
-        "Discover exact arithmetic, ordering, null and category relationships in trusted rows. Validate on later history and show draft exceptions. Advisory only.",
+        "Discover exact arithmetic, ordering, null and category relationships in trusted rows. Use mapping_directions to constrain ambiguous key directions. Validate on later history. Advisory only.",
     "joint": crate::joint::Joint =>
         "Compare aligned two-field count tables for changes in association, even when each field's distribution is unchanged. Descriptive evidence only.",
     "gradual": crate::gradual::Gradual =>

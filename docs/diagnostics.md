@@ -29,6 +29,21 @@ Sketchy proposes rules on the first half of trusted history and tries to disprov
 
 An unseen mapping key gives no support for that direction. Another rule may still flag the row. Check `incomplete` and `unsupported` even on a review. `offset` and `limit` page the suggestions, with broken rules first. Review a rule with its owner before making it a required check. Swapping two equally priced orders can satisfy every arithmetic rule. [Compare their keys](release.md#reconcile-by-key) when assignments matter.
 
+### Which column is the key?
+
+If a small sample pairs each country with a different currency, both directions fit. A new country using an existing currency can break the reverse rule. History alone cannot tell you which direction matters.
+
+```sh
+jq -n '{
+  history:[range(80) as $i | if $i%2==0 then
+    {country:"US",currency:"USD"} else {country:"GB",currency:"GBP"} end],
+  current:[{country:"EC",currency:"USD"}],
+  mapping_directions:[["country","currency"]]
+}' | "$sk" call relationships | jq '{status, unverified_directions, suggestions}'
+```
+
+This toy policy asks whether a country predicts the currency. The new country is unsupported, so expect `inconclusive`. Change EC to GB to see a contradiction. Without a direction, Sketchy tests both and can request review of the reverse mapping. Declare a direction only when the owner can rule out the reverse requirement. Other pairs are still explored. Check `unverified_directions` for requested mappings that could not be learned or validated.
+
 ## Do ordinary numbers look unusual together?
 
 Suppose orders range from 90 to 110 and units from 180 to 220. A day with 100 orders and 180 units is within both ranges. It is unusual if each order normally contains two units.
@@ -50,7 +65,7 @@ The first day is `within_limits`. The second requests `review`. Principal compon
 
 Use 2–32 aligned measurements over 80–4,096 consecutive trusted windows. The first half fits the model. The next quarter sets a cutoff from observed scores. The final quarter reports how often it would have flagged. An `insufficient` fit returns blockers and no model. Keep the returned model intact. Score only later windows in the same units, in small batches for MCP and HTTP.
 
-For longer batches add `compact:true` to `pca_score`. The `review` summary counts every flag, groups adjacent flags and shows the five latest runs plus the strongest score across all runs. A single spike counts immediately. Gaps split runs. `unscored_between` counts skipped ticks, which can be intentional with contexts. A run may include several unrelated failures. Counts apply only to this batch. For contributions, send the ticks of interest again under the same model with `compact` omitted.
+For longer batches add `compact:true` to `pca_score`. The `review` summary counts every flag, groups adjacent flags and shows the five latest runs plus the strongest score across all runs. A single spike counts immediately. Gaps split runs. `unscored_between` counts skipped ticks, which can be intentional with contexts. A run may include several unrelated failures. Counts apply only to this batch. When older runs are omitted, `flags_in_input_order` has one character per supplied window. A `1` marks a review. Use the corresponding input tick, especially across gaps. For contributions, send the ticks of interest again under the same model with `compact` omitted.
 
 **A review rate is different from an interruption budget.** Even a 1% review rule can return more than seven findings in 720 clean hours. Measure the workload on later windows, including long quiet stretches. Requiring two breaches before recording anything can hide an entire one-hour outage. Keep first-window evidence and [test routing separately](../examples/README.md#would-the-winner-miss-a-shorter-incident).
 

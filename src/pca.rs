@@ -691,10 +691,20 @@ fn review(decisions: &[Decision]) -> Value {
     recent.reverse();
     let first = decisions[0].tick;
     let last = decisions.last().unwrap().tick;
-    json!({"batch_only":true,"first":first,"last":last,"windows":decisions.len(),
+    let mut summary = json!({"batch_only":true,"first":first,"last":last,"windows":decisions.len(),
         "unscored_between":last-first-(decisions.len()-1) as u64,
         "flagged":flagged,"runs":runs,"omitted_runs":runs-recent.len(),
-        "peak":(flagged>0).then(||peak(decisions)), "recent":recent})
+        "peak":(flagged>0).then(||peak(decisions)), "recent":recent});
+    if runs > recent.len() {
+        // Retain the exact position of older isolated changes without sending
+        // thousands of per-feature contribution maps.
+        let flags: String = decisions
+            .iter()
+            .map(|d| if d.flagged { '1' } else { '0' })
+            .collect();
+        summary["flags_in_input_order"] = json!(flags);
+    }
+    summary
 }
 
 impl PcaScore {

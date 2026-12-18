@@ -23,6 +23,10 @@ pub struct Relationships {
     history: Vec<Row>,
     /// Same columns and units. Use null for missing data and integers for exact arithmetic.
     current: Vec<Row>,
+    /// Optional categorical [key, target] pairs. Skip the reverse inference
+    /// only for these pairs. Specify at most one direction per pair.
+    #[serde(default)]
+    mapping_directions: Vec<[String; 2]>,
     /// Return violated rules first. Counts always cover every validated rule.
     #[serde(default)]
     offset: usize,
@@ -364,10 +368,32 @@ impl Relationships {
                 }
             }
         }
+        // A one-to-one sample cannot tell us which side is the key.
+        // Keep exploring other pairs and make any missing support explicit.
+        let mut directions = BTreeSet::new();
+        for [key, target] in &self.mapping_directions {
+            let (a, b) = (key.as_str(), target.as_str());
+            ensure!(
+                a != b
+                    && [a, b]
+                        .iter()
+                        .all(|k| names.contains(k) && !numbers.iter().any(|(name, _)| name == k)),
+                "mapping directions require distinct categorical columns"
+            );
+            ensure!(
+                !directions.contains(&(b, a)) && directions.insert((a, b)),
+                "specify at most one direction per pair"
+            );
+        }
+        let mut unverified = directions.clone();
         for (a, x) in &categories {
             for (b, y) in &categories {
-                if a != b {
+                if a != b && !directions.contains(&(*b, *a)) {
+                    let prior = search.suggestions.len();
                     mapping(&mut search, a, b, x, y);
+                    if search.suggestions.len() > prior {
+                        unverified.remove(&(*a, *b));
+                    }
                 }
             }
         }
@@ -384,7 +410,7 @@ impl Relationships {
             .count();
         let status = if violated > 0 {
             "review"
-        } else if incomplete > 0 || search.suggestions.is_empty() {
+        } else if incomplete > 0 || !unverified.is_empty() || search.suggestions.is_empty() {
             "inconclusive"
         } else {
             "no_exceptions"
@@ -400,11 +426,16 @@ impl Relationships {
             )
         });
         let next = (self.offset + limit).min(total);
-        Ok(serde_json::json!({"advisory_only":true,"status":status,
+        let mut report = serde_json::json!({"advisory_only":true,"status":status,
             "offset":self.offset,"remaining":total-next,"next_offset":(next<total).then_some(next),
             "training_rows":search.split,"validation_rows":end-search.split,"current_rows":n-end,
             "proposed":search.proposed,"validated":search.suggestions.len(),
             "affected_rows":search.affected.iter().filter(|v|**v).count(),
-            "violated":violated,"incomplete":incomplete,"suggestions":&search.suggestions[self.offset..next]}))
+            "violated":violated,"incomplete":incomplete,"suggestions":&search.suggestions[self.offset..next]});
+        if !directions.is_empty() {
+            report["mapping_directions"] = serde_json::json!(directions);
+            report["unverified_directions"] = serde_json::json!(unverified);
+        }
+        Ok(report)
     }
 }
