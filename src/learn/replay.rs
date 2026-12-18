@@ -329,6 +329,40 @@ pub(super) struct Score {
 }
 
 impl Score {
+    fn high_activity(&self) -> bool {
+        self.background_active_ticks * 10 > self.background_ticks
+    }
+
+    // Summarize the furthest observable step for every missed label. An
+    // existing incident can absorb a new rule opening without a new alert.
+    pub(super) fn diagnostics(&self) -> serde_json::Value {
+        let mut no_support = vec![];
+        let mut no_breach = vec![];
+        let mut breach_only = vec![];
+        let mut during_incident = vec![];
+        for o in self.outcomes.iter().filter(|o| o.detected_at.is_none()) {
+            let group = if o.first_rule_opening.is_some() {
+                &mut during_incident
+            } else if o.first_breach.is_some() {
+                &mut breach_only
+            } else if o.supported_ticks > 0 {
+                &mut no_breach
+            } else {
+                &mut no_support
+            };
+            group.push(o.label.first);
+        }
+        serde_json::json!({
+            "active_over_ten_percent": (self.background_ticks > 0).then(|| self.high_activity()),
+            "misses": {
+                "no_support": no_support,
+                "no_breach": no_breach,
+                "breach_without_rule_opening": breach_only,
+                "rule_opened_during_incident": during_incident
+            }
+        })
+    }
+
     fn record(
         &mut self,
         tick: u64,
@@ -750,7 +784,7 @@ impl<'a> Block<'a> {
         {
             score.blockers.push("insufficient_seasonal_background");
         }
-        if score.background_active_ticks * 10 > score.background_ticks {
+        if score.high_activity() {
             score
                 .blockers
                 .push("incident_active_over_ten_percent_of_background");

@@ -174,6 +174,7 @@ pub(super) fn compare(
         "budget":{"budget_ticks":feedback.budget_ticks,"max_false_opens":feedback.max_false_opens,"max_misses":feedback.max_misses},
         "costs":feedback.costs,
         "cost_change":candidate.cost-current.cost,
+        "review_diagnostics":{"current":current.diagnostics(),"candidate":candidate.diagnostics()},
         "unmatched_open_change":candidate.unmatched_opens as i64-current.unmatched_opens as i64,
         "incident_changes":{"newly_detected":gained,"newly_missed":lost,"earlier":earlier,"later":later},
         "clean_time":{"owner_clean":current.background_ticks,"joint_supported":joint,

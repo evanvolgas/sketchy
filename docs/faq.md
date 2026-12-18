@@ -34,6 +34,12 @@ There is no validated production rate yet. Start in shadow mode and record misse
 
 Use `calibrate` to compare detection policies. It treats time outside labeled incidents as clean. Use `route_backtest` to compare notification policies. It requires full label coverage to choose one. Set a hard budget for misses, then compare interruption cost and delay. Test the winner on a later period that played no role in selection.
 
+## Can one open incident hide another failure?
+
+Yes. Suppose missing prices open an incident on Monday. On Tuesday only 300 of the usual 1,100 orders arrive. The volume rule can open while the first incident is still active. Sketchy records the new symptom but counts Tuesday as a missed failure if it needed its own alert.
+
+In a [reviewed replay](learning.md#score-the-next-day), look for `first_rule_opening` with a null `detected_at`. Check `background_active_ticks` alongside new openings. A low opening count can mean one incident stayed open. Keep independently required checks on the draft even during a sale or an existing incident.
+
 ## How can I reduce noise without delaying a severe alert?
 
 For daily data, `period: 7` compares the same weekday. Use `min_rows` to avoid acting on thin samples. For a noisy signal, set `open_after` to require repeated breaches and `close_after` to require sustained recovery. An `urgent_threshold` can open an incident on the first supported observation. In the [retail policy](../examples/price.json), a 5 percentage point increase in missing values requires two breaches, while a 25 point jump opens immediately. These are example settings.

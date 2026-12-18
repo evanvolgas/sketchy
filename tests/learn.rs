@@ -445,6 +445,26 @@ fn feedback_distinguishes_a_new_signal_from_a_fresh_incident() {
     assert!(missed["first_series_opening"].is_null());
     assert!(missed["detected_at"].is_null());
     assert_eq!(review["outcomes"][2]["supported_ticks"], 0);
+    let arm = json!({"policy":fit["policy"],"reference":fit["reference"]});
+    let trial = invoke(
+        "shadow_trial",
+        json!({
+            "current":arm,"candidate":arm,"windows":windows,"feedback":{"incidents":labels}
+        }),
+    )
+    .unwrap();
+    for side in ["current", "candidate"] {
+        assert_eq!(trial[side], *review);
+        let summary = &trial["review_diagnostics"][side];
+        assert_eq!(
+            summary["misses"],
+            json!({
+                "no_support":[144], "no_breach":[], "breach_without_rule_opening":[],
+                "rule_opened_during_incident":[142]
+            })
+        );
+        assert_eq!(summary["active_over_ten_percent"], true);
+    }
 }
 
 #[test]
@@ -476,6 +496,13 @@ fn a_cheaper_candidate_does_not_hide_new_misses() {
         json!(["too_few_supported_clean_ticks"])
     );
     assert_eq!(result["incident_changes"]["newly_missed"], json!([140]));
+    let diagnostics = &result["review_diagnostics"];
+    assert_eq!(
+        diagnostics["candidate"]["misses"]["no_breach"],
+        json!([140])
+    );
+    assert_eq!(diagnostics["candidate"]["active_over_ten_percent"], false);
+    assert_eq!(diagnostics["current"]["active_over_ten_percent"], true);
     assert_eq!(
         result["candidate"]["blockers"],
         json!(["miss_budget_exceeded"])

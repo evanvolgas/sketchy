@@ -332,6 +332,12 @@ fn a_watched_trial_requires_identical_profiles_and_uses_the_incumbent_budget() {
     let report = read(args.clone()).unwrap();
     assert_eq!(report["candidate"]["cost"], 50.);
     assert_eq!(report["cost_change"], 0.);
+    let diagnostic = &report["review_diagnostics"]["candidate"];
+    assert_eq!(diagnostic["misses"]["no_breach"], json!([140]));
+    assert_eq!(
+        diagnostic.get("active_over_ten_percent"),
+        Some(&Value::Null)
+    );
     args["compare_to"] = json!("different");
     assert!(read(args).is_err());
 }

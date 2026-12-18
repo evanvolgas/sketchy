@@ -136,13 +136,15 @@ jq -n --slurpfile a "$work/fit.json" --slurpfile b "$work/refit.json" '{
   windows: [{series: $a[0].policy.series, layout: $a[0].policy.layout,
     tick: 140, complete: true, bins: [708,480], nulls: 12, invalid: 0}],
   feedback: {incidents: [{first: 140, last: 140, signal: "nulls"}]}}' |
-  "$sk" call shadow_trial | jq '{incident_changes, cost_change, evidence_limits}'
+  "$sk" call shadow_trial | jq '{incident_changes, review_diagnostics, cost_change, evidence_limits}'
 ```
 
 Expect `newly_missed: [140]`. The candidate missed a failure the original caught. One day says nothing about clean weeks. A real comparison needs independently reviewed future data. Include promotions, late deliveries and quiet periods.
 
 - Align the checkpoints first. Advance an older fit with `shadow` through the end of the newer fit’s history. Use one series, layout, set of signals and review budget.
 - `incident_changes` lists incident start ticks. Negative `cost_change` means the candidate cost less on this interval. Check newly missed events and each policy’s blockers even if total cost improved.
+- `review_diagnostics` groups each policy’s missed incidents by start tick. `no_support` means the target was never measurable. `no_breach` means there was some evidence but no threshold crossing. `breach_without_rule_opening` includes changes that did not persist long enough. `rule_opened_during_incident` means an existing incident absorbed the new symptom.
+- `active_over_ten_percent` flags a policy that spent over 10% of owner-confirmed clean time in an incident. It is null without clean ticks. This is the same check used in fitting. During comparison it is a warning only.
 - `clean_time` compares only confirmed clean ticks with every signal supported on both sides. Quiet ticks had neither an active incident nor a review. A negative `quiet_change` means more interruptions or reviews.
 - To compare stored decisions, give `watch read` a `compare_to` watch name alongside `name`, `first`, `last` and `incidents`. Sketchy checks the stored input fingerprints and uses the first watch’s costs and budget for both.
 

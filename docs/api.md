@@ -62,7 +62,7 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 |---|---|---|
 | `learn` | `series`, `layout`, `history`, optional signals, budgets and incident labels | [Learn thresholds](learning.md). Check `status`, `blockers` and `holdout`. Only `shadow` returns a policy and reference. |
 | `shadow` | `policy`, `reference`, consecutive `windows`, optional `feedback` | Frozen predictions, optional reviewed batch scores and a `next_reference` checkpoint. |
-| `shadow_trial` | `current` and `candidate` each with `policy` and `reference`, shared `windows` and `feedback` | [Compare frozen fits](learning.md#would-a-refit-hide-a-failure) on reviewed data. Reports changed detections, clean time, costs and both next references. |
+| `shadow_trial` | `current` and `candidate` each with `policy` and `reference`, shared `windows` and `feedback` | [Compare frozen fits](learning.md#would-a-refit-hide-a-failure) on reviewed data. Reports changed detections, missed incidents grouped by cause, clean time, costs and both next references. |
 | `sql_history` | `plan`, `series`, `layout`, `first`, `last`, optionally `plan_id`, `rows`, `complete` | [Grouped SQL or validated input for learning](#warehouse-history). |
 | `dbt_review` | `policy`, `manifest`, `run_results`, `exit_code` | [Artifact review](../integrations/dbt/README.md) for small, approved PostgreSQL dbt Core builds. Prefer `dbt-check` locally to avoid sending private SQL. |
 | `route_backtest` | Schedule, observations, candidates, labels, costs and budgets | [Costs, missed incidents, coverage and selection](../examples/attention.json). An incomplete review prevents selection. |
