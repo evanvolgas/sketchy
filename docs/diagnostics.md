@@ -107,3 +107,35 @@ Expect one review at `p_value: 0.025`. The panel ranks each measurement against 
 Supply the same preselected, larger-is-worse measurements each time. For embeddings, use `scores` and `context` from each real comparison with the same reference. The context binds the layout, reference and current row count. A missing score in the matching group, fewer than 19 clean matches or too few matches for the requested level gives `abstain`. Treat this as missing evidence. Ties can limit resolution even with plenty of history.
 
 Both PCA and the panel default to an experimental `alpha` of 0.05. The rank is a measure of unusualness under comparable, exchangeable clean windows. **A p-value of 0.025 does not mean a 97.5% chance of bad data.** A 1% level needs at least 99 calibration observations. Repeated tests, changing regimes and correlations over time can produce bursts of reviews. [Replay the interruption policy](../examples/README.md#decide-when-to-interrupt-someone) and audit a sample of quiet windows too.
+
+## How many problems could be hiding in quiet periods?
+
+Checking only flagged windows cannot tell you what the detector missed. Freeze one complete timeline, draw a random sample of quiet ticks, and have an independent reviewer check them against source records. Define what counts as harmful first.
+
+Each character in `outcomes` represents one scheduled tick starting at `first_tick`. Use `0` for quiet, `1` for review and `?` for unscored. Restore any missing ticks before using a compact PCA flag string. The example has 100 quiet ticks, 50 marked for review and 50 unscored.
+
+```sh
+frame=$(jq -n '{series:"orders", policy_id:"model-and-snapshot-42", first_tick:10,
+  outcomes:("01?0"*50), sample_size:10}')
+plan=$(echo "$frame" | "$sk" call quiet_audit)
+echo "$plan" | jq '{quiet, unscored, if_none_found_upper_95}'
+
+draw=$(echo "$frame" | jq --arg pin "$(echo "$plan" | jq -er .plan_id)" \
+  --arg seed "$(openssl rand -hex 32)" '.draw={plan_id:$pin, seed:$seed}')
+sample=$(echo "$draw" | "$sk" call quiet_audit)
+echo "$sample" | jq '{sample_id, ticks}'
+```
+
+Fix the timeline and sample size before generating the seed. Record the plan, draw and sample in a protected store. The server retains nothing. Replaying the same request reproduces the sample. Choosing another seed after seeing the results invalidates the inference.
+
+For this rehearsal only, assume the first sampled tick was harmful and all nine others were independently cleared.
+
+```sh
+echo "$draw" | jq --argjson s "$sample" \
+  '.review={sample_id:$s.sample_id, harmful:$s.ticks[:1], cleared:$s.ticks[1:]}' |
+  "$sk" call quiet_audit | jq '{status, harmful, pending, upper_95}'
+```
+
+Expect one confirmed miss and a **one-sided 95% upper confidence bound of 38** harmful ticks among the 100 quiet ones. Even zero misses in this sample would give an upper bound of 24. These bounds concern this fixed population. They say nothing about the 50 unscored ticks, recall across distinct incidents or future behavior.
+
+Use up to 100,000 scheduled ticks and sample up to 2,048 quiet ones. Sketchy samples without replacement by seeded priority. It inverts the [hypergeometric lower tail](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/Hypergeometric.html), retaining the largest count with tail probability at least 0.05, including numerical near ties. This assumes a single unbiased draw and accurate labels. Omit unknowns from both lists. An incomplete review gives the range still possible and withholds `upper_95`. The planning number `if_none_found_upper_95` assumes every sampled tick clears.

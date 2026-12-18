@@ -46,7 +46,7 @@ target/release/sketchy demo learn
 
 Watch Sketchy find a weekly pattern in 140 days of orders, compare alert rules and test the winner on the last 35 days. It can decline to recommend a policy when it misses a known incident or creates too many interruptions. [Learn from CSV or warehouse counts and score the next window](docs/learning.md).
 
-Run a [local watch](docs/learning.md#keep-the-checkpoint-between-jobs) to remember the last window across retries. Before replacing a policy, [compare both fits](docs/learning.md#would-a-refit-hide-a-failure) on the same reviewed data. You’ll see which failures each one missed and how much clean time stayed quiet. Shadow runs never page anyone or change a release.
+Run a [local watch](docs/learning.md#keep-the-checkpoint-between-jobs) to remember the last window across retries. Before replacing a policy, [compare both fits](docs/learning.md#would-a-refit-hide-a-failure) on the same reviewed data. You’ll see which failures each one missed and how much clean time stayed quiet. Shadow runs never page anyone or change a release. [Sample quiet windows](docs/diagnostics.md#how-many-problems-could-be-hiding-in-quiet-periods) to find errors that never triggered a review.
 
 ## Write, Audit, Publish
 

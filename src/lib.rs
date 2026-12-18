@@ -26,6 +26,7 @@ pub mod panel;
 pub mod pca;
 #[cfg(feature = "postgres")]
 pub mod pg;
+pub mod quiet;
 pub mod relationships;
 pub mod server;
 pub mod shape;
