@@ -13,6 +13,10 @@ fn run(arg: Value) -> Value {
 fn actual_routes_and_budget_ranking() {
     let input = example();
     let out = run(input.clone());
+    assert_eq!(out["observation_mode"], "caller_managed");
+    let mut scoped = input.clone();
+    scoped["scope"] = json!("demo");
+    assert!(invoke("route_backtest", scoped).is_err());
     assert_eq!(out["selected"], 1);
     assert_eq!(
         out["coverage"],

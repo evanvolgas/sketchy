@@ -192,6 +192,63 @@ fn recovery_confirmation_survives_restart_retry_and_relapse() {
 }
 
 #[test]
+fn scoped_recovery_requires_new_publications_across_restarts() {
+    use sketchy::operations::invoke;
+    let temp = Temp::path("scoped");
+    let publish = |tick: u64, generation: u64| {
+        let mut audit: Value =
+            serde_json::from_str(include_str!("../examples/wap/audit.json")).unwrap();
+        audit["tick"] = json!(tick);
+        audit["revision"]["base_generation"] = json!(generation - 1);
+        audit["revision"]["base_revision"] = json!(format!("rev-{}", generation - 1));
+        audit["revision"]["candidate_revision"] = json!(format!("rev-{generation}"));
+        let field = &mut audit["profiles"]["price_usd.v1"];
+        field["candidate"]["tick"] = json!(tick);
+        field["published"]["tick"] = json!(tick);
+        for i in 0..2 {
+            field["history"][i]["tick"] = json!(tick - 2 + i as u64);
+        }
+        let receipt = invoke("audit", audit).unwrap();
+        invoke("release_observation", json!({
+            "dataset":"orders", "scope":"day=2026-12-17", "tick":tick,
+            "receipt":receipt,"incident":false,"impact_confirmed":false,
+            "visible":{"identity":receipt["identity"],"audit_id":receipt["audit_id"],"generation":generation}
+        })).unwrap()
+    };
+    let schedule = |obs: Value| {
+        json!({
+            "owner":"team","dataset":"orders","scope":"day=2026-12-17","last_good_tick":40,
+            "warn_after_ticks":1,"page_after_ticks":2,"recovery_ticks":2,"observations":[obs]
+        })
+    };
+    let missing = |tick| {
+        schedule(json!({"tick":tick,"published":false,"incident":false,
+        "impact_confirmed":false,"reason":"missing close"}))
+    };
+    temp.record(missing(41)).unwrap();
+    let first = schedule(publish(42, 9));
+    assert_eq!(
+        temp.record(first.clone()).unwrap()["state"]["recovery_progress"],
+        1
+    );
+    assert_eq!(temp.record(first).unwrap()["duplicates"], 1);
+    assert!(temp.record(schedule(publish(43, 9))).is_err());
+    let mut other = missing(43);
+    other["scope"] = json!("other");
+    assert!(temp.record(other).is_err());
+    let still_open = temp.record(missing(43)).unwrap();
+    assert_eq!(still_open["events"][0]["route"], "page");
+    assert_eq!(still_open["state"]["last_good_tick"], 40);
+    assert!(temp.record(schedule(publish(44, 8))).is_err());
+    temp.record(schedule(publish(44, 10))).unwrap();
+    let end = temp.record(schedule(publish(45, 12))).unwrap();
+    assert_eq!(end["events"][0]["route"], "resolve");
+    let read = temp.history(0, true);
+    assert_eq!(read["observation_mode"], "scoped");
+    assert_eq!(read["state"]["last_visible_generation"], 12);
+}
+
+#[test]
 fn confirmed_distinct_reader_impact_can_repage_across_a_restart() {
     let temp = Temp::path("external");
     let observed = |tick, generation| {

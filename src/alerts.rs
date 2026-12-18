@@ -1,5 +1,6 @@
 //! Stateless preview for one owner and publication schedule. No I/O.
-use anyhow::{Result, ensure};
+use crate::observation::Binding;
+use anyhow::{Result, bail, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -32,12 +33,18 @@ pub(crate) struct Observation {
     /// Optional reference to an immutable gate receipt, never raw audit data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) audit_id: Option<String>,
+    /// Keep the binding from release_observation intact on scoped schedules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) release: Option<Binding>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Preview {
     pub(crate) dataset: String,
+    /// Require release_observation results for this publication scope.
+    /// Without a scope, all publication and health claims are caller-managed.
+    pub(crate) scope: Option<String>,
     pub(crate) owner: String,
     pub(crate) last_good_tick: u64,
     pub(crate) warn_after_ticks: u64,
@@ -66,6 +73,9 @@ pub struct Report {
     dry_run: bool,
     owner: String,
     dataset: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
+    observation_mode: &'static str,
     last_good_tick: u64,
     events: Vec<Event>,
     active_since: Option<u64>,
@@ -91,7 +101,13 @@ pub(crate) struct State {
     pub(crate) recovery_progress: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_impact_generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_visible_generation: Option<u64>,
 }
+pub(crate) fn observation_mode(scoped: bool) -> &'static str {
+    if scoped { "scoped" } else { "caller_managed" }
+}
+
 impl Preview {
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
@@ -109,6 +125,12 @@ impl Preview {
             self.owner.len() <= 256 && self.dataset.len() <= 256,
             "owner or dataset too long"
         );
+        ensure!(
+            self.scope
+                .as_deref()
+                .is_none_or(|s| !s.trim().is_empty() && s.len() <= 256),
+            "need a nonblank publication scope of at most 256 bytes"
+        );
         Ok(())
     }
     pub(crate) fn initial(&self) -> State {
@@ -119,6 +141,7 @@ impl Preview {
             paged: false,
             recovery_progress: 0,
             last_impact_generation: None,
+            last_visible_generation: None,
         }
     }
     pub(crate) fn advance(&self, state: &mut State, obs: &Observation) -> Result<Option<Event>> {
@@ -142,6 +165,27 @@ impl Preview {
             !obs.published || obs.verdict == Some(Verdict::Pass),
             "published requires an audited pass"
         );
+        match (&self.scope, &obs.release) {
+            (Some(scope), Some(release)) => {
+                release.check(&self.dataset, scope, obs)?;
+                if let Some(generation) = release.generation {
+                    ensure!(
+                        state
+                            .last_visible_generation
+                            .is_none_or(|last| generation > last),
+                        "published generation must advance on each verified close"
+                    );
+                    state.last_visible_generation = Some(generation);
+                }
+            }
+            // Missing jobs must still age an open episode, never resolve it.
+            (Some(_), None) => ensure!(
+                !obs.published && obs.verdict.is_none() && obs.audit_id.is_none(),
+                "scoped schedules require release_observation for audited closes"
+            ),
+            (None, Some(_)) => bail!("supply the schedule scope when using release_observation"),
+            (None, None) => {}
+        }
         if let Some(generation) = obs.impact_generation {
             ensure!(
                 obs.impact_confirmed == Some(true) && generation > 0,
@@ -238,6 +282,8 @@ impl Preview {
             dry_run: true,
             owner: self.owner,
             dataset: self.dataset,
+            observation_mode: observation_mode(self.scope.is_some()),
+            scope: self.scope,
             last_good_tick: state.last_good_tick,
             events,
             active_since: state.active_since,

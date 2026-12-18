@@ -9,6 +9,7 @@ fn example() -> Value {
 fn suppress_retries_escalate_and_resolve_once() {
     let out = invoke("alert_preview", example()).unwrap();
     assert_eq!(out["dry_run"], true);
+    assert_eq!(out["observation_mode"], "caller_managed");
     assert_eq!(out["events"].as_array().unwrap().len(), 3);
     for (i, (t, route)) in [(2, "owner"), (4, "page"), (6, "resolve")]
         .iter()

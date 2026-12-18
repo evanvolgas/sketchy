@@ -1,6 +1,6 @@
 //! Evaluate human interruptions on one fully adjudicated publication schedule.
 //! This uses the live routing state machine, never a second set of alert rules.
-use crate::alerts::{Observation, Preview};
+use crate::alerts::{Observation, Preview, observation_mode};
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,8 @@ struct Budgets {
 #[serde(deny_unknown_fields)]
 pub struct Backtest {
     dataset: String,
+    /// Match the same scope used for alert_preview and journal recording.
+    scope: Option<String>,
     owner: String,
     last_good_tick: u64,
     /// Exactly one observation per tick as in alert_preview.
@@ -271,6 +273,7 @@ impl Backtest {
         );
         let mut preview = Preview {
             dataset: self.dataset,
+            scope: self.scope,
             owner: self.owner,
             observations: self.observations,
             last_good_tick: self.last_good_tick,
@@ -320,7 +323,8 @@ impl Backtest {
         }
         let selected = best.filter(|_| blockers.is_empty());
         Ok(
-            json!({"dry_run":true,"coverage":coverage,"scores":scores,"selection_blockers":blockers,"selected":selected}),
+            json!({"dry_run":true,"observation_mode":observation_mode(preview.scope.is_some()),
+                "coverage":coverage,"scores":scores,"selection_blockers":blockers,"selected":selected}),
         )
     }
 }

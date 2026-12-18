@@ -1,7 +1,7 @@
 //! Local transactional record of proposed interruptions. No network delivery.
 //! Trusted CLI records facts. Server queries are read-only at a fixed path.
 use crate::{
-    alerts::{Preview, State},
+    alerts::{Preview, State, observation_mode},
     wap::digest,
 };
 use anyhow::{Context, Result, ensure};
@@ -108,6 +108,9 @@ pub fn record(path: &Path, name: &str, preview: Preview) -> Result<Value> {
     );
     let mut policy = json!({"owner":preview.owner,"dataset":preview.dataset,"last_good_tick":preview.last_good_tick,
         "warn_after_ticks":preview.warn_after_ticks,"page_after_ticks":preview.page_after_ticks});
+    if let Some(scope) = &preview.scope {
+        policy["scope"] = json!(scope);
+    }
     // Omit the default so pre-existing schedules retain their event IDs.
     if preview.recovery_ticks != 1 {
         policy["recovery_ticks"] = json!(preview.recovery_ticks);
@@ -178,7 +181,8 @@ pub fn record(path: &Path, name: &str, preview: Preview) -> Result<Value> {
     )?;
     tx.commit()?;
     Ok(
-        json!({"name":name,"dry_run":true,"state":state,"written":preview.observations.len()-duplicates,"duplicates":duplicates,"events":events}),
+        json!({"name":name,"dry_run":true,"observation_mode":observation_mode(preview.scope.is_some()),
+            "state":state,"written":preview.observations.len()-duplicates,"duplicates":duplicates,"events":events}),
     )
 }
 
@@ -244,8 +248,10 @@ impl Query {
         } else {
             json!(state.tick)
         };
+        let policy: Value = serde_json::from_str(&policy)?;
         Ok(
-            json!({"name":self.name,"dry_run":true,"policy":serde_json::from_str::<Value>(&policy)?,"state":state,"items":items,"more":more,"after_tick":next}),
+            json!({"name":self.name,"dry_run":true,"observation_mode":observation_mode(policy.get("scope").is_some()),
+            "policy":policy,"state":state,"items":items,"more":more,"after_tick":next}),
         )
     }
 }
