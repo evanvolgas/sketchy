@@ -1,6 +1,6 @@
 //! Search only the trusted prefix. Freeze forecasts on its first half, then
 //! require a large reduction in forecast error in both remaining quarters.
-use crate::{Counts, Signal, Window, compare};
+use crate::{Counts, Signal, Window, compare_validated_layout};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
@@ -27,13 +27,13 @@ fn errors(windows: &[Window], signals: &[Signal], period: usize) -> Result<Vec<[
     let mut slots = vec![(Counts::empty(layout), 0); period];
     for (i, w) in windows[..fit].iter().enumerate() {
         let (counts, n) = &mut slots[i % period];
-        *counts = counts.merge(&w.counts, layout)?;
+        *counts = counts.merge_validated_layout(&w.counts, layout)?;
         *n += 1;
     }
     let mut sums = vec![[0.; 2]; signals.len()];
     for (i, w) in windows.iter().enumerate().skip(fit) {
         let (counts, n) = &slots[i % period];
-        let e = compare(layout, counts, *n, &w.counts)?;
+        let e = compare_validated_layout(layout, counts, *n, &w.counts)?;
         let block = usize::from(i >= fit + (windows.len() - fit) / 2);
         for (&signal, sum) in signals.iter().zip(&mut sums) {
             sum[block] += signal

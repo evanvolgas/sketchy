@@ -374,7 +374,12 @@ fn noise_estimates(
         }
         base.nulls -= w.counts.nulls;
         base.invalid -= w.counts.invalid;
-        let e = crate::compare(&template.layout, &base, template.train - 1, &w.counts)?;
+        let e = crate::compare_validated_layout(
+            &template.layout,
+            &base,
+            template.train - 1,
+            &w.counts,
+        )?;
         residuals.push(
             template
                 .rules

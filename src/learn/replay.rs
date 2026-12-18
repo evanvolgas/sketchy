@@ -1,10 +1,10 @@
 //! Measure each real window and its counterfactuals once. Every candidate then
 //! runs the production streak rules on exactly the same data.
-use super::{Learn, inject::perturb};
+use super::{Learn, inject::perturb_counts};
 use crate::{
     Counts, Policy, Signal, Window,
     calibration::{Costs, Interval},
-    compare,
+    compare_validated_layout,
     monitor::Streak,
 };
 use anyhow::Result;
@@ -351,9 +351,9 @@ impl<'a> Block<'a> {
         budget_ticks: u64,
     ) -> Result<Self> {
         let first = windows[0].tick;
-        let measure = |w: &Window| -> Result<Values> {
-            let base = &slots[(w.tick % p.period) as usize];
-            let e = compare(&p.layout, base, p.train, &w.counts)?;
+        let measure = |tick: u64, counts: &Counts| -> Result<Values> {
+            let base = &slots[(tick % p.period) as usize];
+            let e = compare_validated_layout(&p.layout, base, p.train, counts)?;
             Ok(p.rules
                 .iter()
                 .map(|r| r.signal.measure(&e, p.min_rows))
@@ -363,7 +363,7 @@ impl<'a> Block<'a> {
             .iter()
             .map(|w| {
                 Ok(Row {
-                    actual: measure(w)?,
+                    actual: measure(w.tick, &w.counts)?,
                     trials: vec![],
                     incident: labels
                         .iter()
@@ -436,7 +436,7 @@ impl<'a> Block<'a> {
                         variant += 1;
                         let Some(fault) = windows[i..i + duration]
                             .iter()
-                            .map(|w| perturb(w, signal, change, variant))
+                            .map(|w| perturb_counts(w, signal, change, variant))
                             .collect::<Option<Vec<_>>>()
                         else {
                             scenario.skipped += 1;
@@ -445,7 +445,11 @@ impl<'a> Block<'a> {
                         rows[i].trials.push(Trial {
                             rule: rule_index,
                             group: scenarios.len(),
-                            changed: fault.iter().map(measure).collect::<Result<_>>()?,
+                            changed: fault
+                                .iter()
+                                .enumerate()
+                                .map(|(k, c)| measure(windows[i + k].tick, c))
+                                .collect::<Result<_>>()?,
                         });
                         scenario.tested += 1;
                     }

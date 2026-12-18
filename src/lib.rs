@@ -199,6 +199,12 @@ impl Counts {
     /// Sum disjoint shards. The caller must verify their identity and coverage.
     pub fn merge(&self, other: &Self, layout: &Layout) -> Result<Self> {
         layout.validate()?;
+        self.merge_validated_layout(other, layout)
+    }
+
+    // Reuse the learner's fixed, already validated dictionary. Counts
+    // still need validation on every merge, including the result.
+    fn merge_validated_layout(&self, other: &Self, layout: &Layout) -> Result<Self> {
         self.validate(layout)?;
         other.validate(layout)?;
         let merged = Self {
@@ -281,6 +287,16 @@ fn share_change(old: u64, old_total: u64, new: u64, new_total: u64) -> f64 {
 /// Compare conditional distributions of valid rows separately from data quality.
 pub fn compare(layout: &Layout, base: &Counts, windows: u64, now: &Counts) -> Result<Evidence> {
     layout.validate()?;
+    compare_validated_layout(layout, base, windows, now)
+}
+
+// During learning the same dictionary is used for every comparison.
+fn compare_validated_layout(
+    layout: &Layout,
+    base: &Counts,
+    windows: u64,
+    now: &Counts,
+) -> Result<Evidence> {
     base.validate(layout)?;
     now.validate(layout)?;
     ensure!(windows > 0, "empty reference");

@@ -1,5 +1,5 @@
 //! Deterministic faults on completed histograms. Real observations stay intact.
-use crate::{Signal, Window};
+use crate::{Counts, Signal, Window};
 
 /// Round cumulative counts to the nearest row. This preserves the total even
 /// when many bins have just one row, and avoids floating-point allocation drift.
@@ -19,7 +19,12 @@ fn rescale<'a>(cells: impl IntoIterator<Item = &'a mut u64>, from: u64, to: u64)
 /// Alternate numeric directions. For category shifts cycle through feasible
 /// targets including OTHER, spreading the early trials across large dictionaries.
 /// An impossible fault or one rounding to zero is unavailable for evaluation.
-pub(super) fn perturb(w: &Window, signal: Signal, severity: f64, variant: usize) -> Option<Window> {
+pub(super) fn perturb_counts(
+    w: &Window,
+    signal: Signal,
+    severity: f64,
+    variant: usize,
+) -> Option<Counts> {
     let reverse = !variant.is_multiple_of(2);
     if !w.complete || !severity.is_finite() || severity <= 0.0 {
         return None;
@@ -27,7 +32,7 @@ pub(super) fn perturb(w: &Window, signal: Signal, severity: f64, variant: usize)
     if severity > 1.0 && (signal != Signal::Volume || reverse) {
         return None;
     }
-    w.layout.validate().ok()?;
+    // The learner validated this shared layout before preparing any trials.
     w.counts.validate(&w.layout).ok()?;
     if w.layout.cuts.is_empty() && matches!(signal, Signal::Tail | Signal::Invalid) {
         return None;
@@ -42,8 +47,7 @@ pub(super) fn perturb(w: &Window, signal: Signal, severity: f64, variant: usize)
     if change == 0 {
         return None;
     }
-    let mut out = w.clone();
-    let c = &mut out.counts;
+    let mut c = w.counts.clone();
     // Work through references in label order so rounding and target selection
     // are stable under dictionary permutations. Never reorder the stored bins.
     let mut cells: Vec<_> = c.bins.iter_mut().enumerate().collect();
@@ -99,13 +103,21 @@ pub(super) fn perturb(w: &Window, signal: Signal, severity: f64, variant: usize)
         }
     }
     c.validate(&w.layout).ok()?;
-    Some(out)
+    Some(c)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Counts, Layout, compare};
+
+    fn perturb(w: &Window, signal: Signal, severity: f64, variant: usize) -> Option<Window> {
+        let counts = perturb_counts(w, signal, severity, variant)?;
+        Some(Window {
+            counts,
+            ..w.clone()
+        })
+    }
 
     fn sample() -> Window {
         Window {
