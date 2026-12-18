@@ -128,6 +128,19 @@ The first job opens two incidents and the second opens one. Each job looks fine 
 
 Keep the policy in shadow while investigating. Check legitimate sales separately from known failures. If a policy stays too noisy or Sketchy abstains, keep independent release checks in place and track which failures would have no detector. A quiet interval alone gives no evidence of sensitivity.
 
+### How long did incidents stay open?
+
+Ask for the saved decisions again. The sample counts time with an active incident as a proxy for attention. It cannot measure actual staff time.
+
+```sh
+printf '%s\n' '{"name":"orders.promos","first":140,"last":199}' |
+  "$sk" watch read "$db" |
+  jq '{flagged:[.entries[] | select(.status=="review") | .tick],
+       active:[.entries[] | select(.incident) | .tick]}'
+```
+
+There are three flagged days and six active days. At tick 162 the price rule is back within limits, but the incident opened at 161 still awaits [confirmation of recovery](faq.md#why-is-an-incident-still-open-when-the-status-says-within-limits). A detector review, an active incident and a proposed page answer different questions.
+
 ## Resume a partitioned stream
 
 Use a separate watch for the same orders example. Two partitions each report 600 rows on day 140. A partition sends disjoint counts and then a watermark confirming its final row count. Run each call in a separate process.
@@ -206,12 +219,12 @@ jq '{status,period,through_tick,blockers,evidence_limits}' "$csv_dir/fit.json"
 
 Expect `shadow`, a weekly cycle and `through_tick: 139`. There are **no incident labels**. Zero missed labels says nothing about how many real failures this policy would have caught. If your own fit abstains, inspect `blockers` before continuing.
 
-Compare two versions of the next Monday. The first contains all 180 prices. The second is missing 36. Both runs start with the original reference.
+Compare four versions of the next Monday. Each has 180 orders and starts with the same frozen reference. Only the number of missing prices changes.
 
 ```sh
 set -o pipefail
 jq -e 'select(.status=="shadow" and .through_tick==139) | .policy' "$csv_dir/fit.json" > "$csv_dir/policy.json"
-for missing in 0 36; do
+for missing in 0 2 3 36; do
   awk -v lost="$missing" 'BEGIN {
     print "order,price"
     for (i=0; i<180; i++) print i "," (i<lost ? "" : 5+(7*i)%20)
@@ -223,12 +236,24 @@ for missing in 0 36; do
     else error("expected one complete day of 180 rows") end
   ' "$csv_dir/fit.json" |
     "$sk" call shadow |
-    jq '{openings, status:.decisions[0].status,
-         triggered:[.decisions[0].signals[] | select(.breached) | .signal]}'
+    jq -c --argjson missing "$missing" '
+      .openings as $openings | .decisions[0].signals[] | select(.signal=="nulls") |
+      {missing, change_pp:(100*.value), limit_pp:(100*.threshold), breached, openings:$openings}'
 done
 ```
 
-The first day stays within limits. The second opens one incident on `nulls`. For your own files, change the series and column names, and supply exactly **one complete period** to `profile`. It assigns every record to the tick you give it. Verify the count against the source before scoring. Keep the returned checkpoint only for the version you actually observed.
+The learned limit is a **rise of 1.12 percentage points** above the historical Monday missing rate of about 0.49%. The limit applies to the change in rate. It does not specify a fixed number of orders.
+
+| Missing prices | Missing rate | Change from typical Monday | New incidents |
+|---|---|---|---|
+| 0 | 0.00% | −0.49 points | 0 |
+| 2 | 1.11% | +0.62 points | 0 |
+| 3 | 1.67% | +1.18 points | 1 |
+| 36 | 20.00% | +19.51 points | 1 |
+
+Values are rounded for display. With this history and order count the third missing price triggers a review. If even one missing price is unacceptable, require `max_nulls: 0` in the [release contract](../examples/wap/audit.json).
+
+For your own files, change the series and column names, and supply exactly **one complete period** to `profile`. It assigns every record to the tick you give it. Verify the count against the source before scoring. Keep the returned checkpoint only for the version you actually observed.
 
 ## How the choice works
 

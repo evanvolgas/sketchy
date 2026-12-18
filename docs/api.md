@@ -110,19 +110,38 @@ For example, a plan can be `{"dialect":"postgres","relation":"invoices","tick_co
 
 ## Warehouse history
 
-Use one grouped query for a consecutive range of integer window IDs. This example prints SQL locally.
+Generate one grouped query for 140 consecutive integer days. These two steps run locally from the repository root with jq. They require no warehouse credentials.
 
 ```sh
-target/release/sketchy call sql_history <<'JSON'
+set -o pipefail
+sk=./target/release/sketchy
+sql_dir=$(mktemp -d "${TMPDIR:-/tmp}/sketchy.XXXXXXXX")
+cat > "$sql_dir/request.json" <<'JSON'
 {
   "plan": {"dialect":"postgres","relation":"orders","tick_column":"day"},
   "series":"orders.price","layout":{"column":"price","cuts":[10]},
   "first":0,"last":139
 }
 JSON
+"$sk" call sql_history < "$sql_dir/request.json" > "$sql_dir/query.json"
+jq -r .sql "$sql_dir/query.json"
 ```
 
-Run the returned SQL in your own read-only job. Send the same request again with its `plan_id`, `complete: true` and `rows` in query order. Each row starts with tick, total, nulls and invalids, followed by bin counts. For example, `[0,1200,0,0,720,480]` has 720 prices below 10. Verify finality and source identity independently. Missing ticks and inconsistent counts fail decoding. Pass the result to `learn`. Iceberg plans require a pinned `snapshot_id`.
+In a job, run that SQL on a complete, read-only snapshot. Save the result as one JSON array of numeric rows in query order. Each row contains the day, total, nulls, invalid values and bin counts. For example, `[0,1200,0,0,720,480]` means 720 prices below 10 and 480 at or above it.
+
+For this exercise, the first pipeline supplies the same row format from the synthetic demo. Replace just that pipeline with your query runner in production. Set `complete:true` only after the source confirms finality.
+
+```sh
+"$sk" demo learn --request |
+  jq '[.history | to_entries[] | .key as $day | .value |
+    [$day, ((.bins|add)+.nulls+.invalid), .nulls, .invalid] + .bins]' > "$sql_dir/rows.json"
+jq --slurpfile q "$sql_dir/query.json" --slurpfile rows "$sql_dir/rows.json" '
+  . + {plan_id:$q[0].plan_id, complete:true, rows:$rows[0]}
+' "$sql_dir/request.json" | "$sk" call sql_history |
+  "$sk" call learn | jq '{status, period, through_tick, evidence_limits, blockers}'
+```
+
+Expect a weekly pattern through day 139. The counts omit the demo’s incident labels, so the fit reports `unreviewed_history`. Missing days, inconsistent counts or a changed plan ID stop decoding. Never silently fill gaps with zeros. The ID identifies the query and settings. Keep separate evidence of which snapshot was read. Iceberg plans require a pinned `snapshot_id`.
 
 ## Shadow history
 
@@ -159,9 +178,9 @@ Expect `published: false`. Supply one receipt from `audit`, `gate` or `pg-audit`
 
 Use `release_observation` to match an audit with the publisher's current visible revision. Provide the expected dataset, scope and tick independently. Omit `visible` if the draft has not been published. Pin the independently approved policy with `approved_policy_digest`. Preserve the returned `release` object and pass the same top-level `scope` to the preview, backtest or journal. A scoped recovery needs a matching identity, advancing visible generation and explicit healthy monitor and reader checks. Use a fresh committed read from the publisher. A stale snapshot can look internally consistent. A checksum detects accidental changes only.
 
-Pass the complete same-tick decision from `replay` or `shadow` as `monitor`. The first breach, an incomplete window or missing support cannot prove recovery. Alternatively provide an independently verified `incident` flag. Supply a positive `impact_generation` only for independently confirmed reader harm with `impact_confirmed:true`. Omit health flags if the answer is unknown. Unscoped raw observations use `caller_managed` mode and leave all identity and health checks to the caller. Under the default policy, a single confirmed healthy close clears the episode. Set `recovery_ticks` to require a longer streak. This can merge unrelated incidents.
+Pass the complete same-tick decision from `replay` or `shadow` as `monitor`. The first breach, an incomplete window or missing support cannot prove recovery. Alternatively provide an independently verified `incident` flag. Omit health flags if the answer is unknown. Unscoped raw observations use `caller_managed` mode and leave all identity and health checks to the caller. Under the default policy, a single confirmed healthy close clears the episode. Set `recovery_ticks` to require a longer streak. This can merge unrelated incidents.
 
-Supply `impact_generation` only for independently confirmed reader harm. Repeat the same positive number for reports of the same incident and increase it for distinct new harm. A fresh number can trigger another page during the open episode. A job attempt ID would overcount incidents.
+Supply `impact_generation` only for independently confirmed reader harm with `impact_confirmed:true`. Repeat the same positive number for reports of the same incident and increase it for distinct new harm. A fresh number can trigger another page during the open episode. A job attempt ID would overcount incidents.
 
 ## Operational limits
 
