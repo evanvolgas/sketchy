@@ -123,3 +123,24 @@ fn generated_integer_query_reports_swaps_and_quarantines_ambiguous_keys() {
     let out = run(decode(json!(query())));
     assert_eq!(out["checks"]["reconciliation_errors"], 4);
 }
+
+#[test]
+fn an_implicit_namespace_cannot_disguise_self_comparison() {
+    for (a, b) in [("public.draft", "draft"), ("orders", "public.ORDERS")] {
+        let mut v = request();
+        v["candidate"]["relation"] = json!(a);
+        v["reference"]["relation"] = json!(b);
+        assert!(invoke("sql_reconcile", v).is_err());
+    }
+    let mut v = request();
+    v["candidate"] = json!({"dialect":"iceberg","relation":"catalog.new.orders","snapshot_id":"017","tick_column":"tick"});
+    v["reference"] = json!({"dialect":"iceberg","relation":"new.orders","snapshot_id":"17","tick_column":"tick"});
+    assert!(invoke("sql_reconcile", v.clone()).is_err());
+    v["reference"]["snapshot_id"] = json!("16");
+    assert!(
+        run(v)["sql"]
+            .as_str()
+            .unwrap()
+            .contains("FOR VERSION AS OF 16")
+    );
+}

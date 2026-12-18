@@ -71,9 +71,19 @@ impl Reconcile {
         ensure!(d == self.reference.dialect, "different SQL dialects");
         let draft = self.candidate.table(self.tick)?;
         let source = self.reference.table(self.tick)?;
+        // Reject an ambiguous short name as well as an exact self-comparison.
+        // Two different Iceberg snapshots can share a table. Aliases and
+        // views still need independent review at the source.
+        let same_name = self
+            .candidate
+            .relation
+            .rsplit('.')
+            .zip(self.reference.relation.rsplit('.'))
+            .all(|(a, b)| a.eq_ignore_ascii_case(b));
+        let snapshot = |p: &Plan| p.snapshot_id.as_ref().and_then(|s| s.parse::<u64>().ok());
         ensure!(
-            !draft.eq_ignore_ascii_case(&source),
-            "reference must be distinct from the candidate"
+            !same_name || snapshot(&self.candidate) != snapshot(&self.reference),
+            "use distinct, unambiguous relations or different Iceberg snapshots"
         );
         ensure!(
             (1..=4).contains(&self.keys.len()) && (1..=16).contains(&self.fields.len()),
