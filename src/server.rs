@@ -35,6 +35,8 @@ struct Service {
     workers: Arc<Semaphore>,
     #[cfg(feature = "history")]
     journal: Option<std::path::PathBuf>,
+    #[cfg(feature = "history")]
+    watch: Option<std::path::PathBuf>,
 }
 
 enum Failure {
@@ -67,10 +69,23 @@ impl Service {
         let mut tools = Vec::new();
         #[cfg(feature = "history")]
         let journal = std::env::var_os("SKETCHY_JOURNAL").map(std::path::PathBuf::from);
+        #[cfg(feature = "history")]
+        let watch = std::env::var_os("SKETCHY_WATCH").map(std::path::PathBuf::from);
         let catalog = operations::catalog();
         #[cfg(feature = "history")]
         let catalog = {
             let mut catalog = catalog;
+            if let Some(path) = &watch {
+                ensure!(
+                    path.is_absolute() && path.symlink_metadata()?.is_file(),
+                    "SKETCHY_WATCH requires an absolute regular file path"
+                );
+                catalog.push(operations::Operation{
+                    name:"watch_history",
+                    description:"Read shadow decisions for a named watch. With explicit endpoints and reviewed incidents, measure misses and interruptions. Never sends alerts or modifies stored decisions.",
+                    schema:json!(schemars::schema_for!(crate::learn::watch::Query))
+                });
+            }
             if let Some(path) = &journal {
                 ensure!(
                     path.is_absolute() && path.symlink_metadata()?.is_file(),
@@ -102,6 +117,8 @@ impl Service {
             workers: Arc::new(Semaphore::new(4)),
             #[cfg(feature = "history")]
             journal,
+            #[cfg(feature = "history")]
+            watch,
         })
     }
 
@@ -120,9 +137,16 @@ impl Service {
             .map_err(|_| Failure::Busy)?;
         #[cfg(feature = "history")]
         let journal = self.journal.clone();
+        #[cfg(feature = "history")]
+        let watch = self.watch.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let run = || -> Result<Value> {
+                #[cfg(feature = "history")]
+                if name == "watch_history" {
+                    let path = watch.as_deref().context("no watch configured")?;
+                    return serde_json::from_value::<crate::learn::watch::Query>(args)?.read(path);
+                }
                 #[cfg(feature = "history")]
                 if name == "journal_history" {
                     let path = journal.as_deref().context("no journal configured")?;

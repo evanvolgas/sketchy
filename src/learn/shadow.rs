@@ -12,7 +12,7 @@ pub struct Reference {
     pub(super) slots: Vec<Counts>,
     /// Detection state in policy rule order after the last processed tick.
     streaks: Vec<Streak>,
-    through_tick: u64,
+    pub(super) through_tick: u64,
     digest: String,
 }
 
@@ -26,6 +26,28 @@ fn fingerprint(
 }
 
 impl Reference {
+    pub(super) fn restore(&self, policy: &Policy) -> Result<Monitor> {
+        let n = training_len(policy)?;
+        ensure!(
+            self.through_tick >= n as u64 - 1
+                && self.streaks.len() == policy.rules.len()
+                && self.slots.len() == policy.period as usize
+                && self
+                    .slots
+                    .iter()
+                    .all(|s| s.bins.len() == policy.layout.width()),
+            "invalid reference"
+        );
+        ensure!(
+            self.digest == fingerprint(policy, &self.slots, &self.streaks, self.through_tick)?,
+            "policy or reference changed"
+        );
+        let mut monitor =
+            Monitor::from_reference(policy.clone(), self.slots.clone(), self.through_tick)?;
+        monitor.streaks.clone_from(&self.streaks);
+        Ok(monitor)
+    }
+
     pub(super) fn advance(
         &mut self,
         policy: &Policy,
@@ -96,62 +118,44 @@ pub(super) fn freeze(policy: &Policy, training: &[Window], through_tick: u64) ->
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shadow {
-    policy: Policy,
-    reference: Reference,
+    pub(super) policy: Policy,
+    pub(super) reference: Reference,
     /// Continue immediately after reference.through_tick. Mark missing ticks incomplete.
-    windows: Vec<Window>,
+    pub(super) windows: Vec<Window>,
     /// Optional retrospective score for this fully reviewed batch only.
-    feedback: Option<super::replay::Feedback>,
+    pub(super) feedback: Option<super::replay::Feedback>,
 }
 
 #[derive(Serialize)]
-struct Report {
+pub(super) struct Report {
     shadow_only: bool,
-    openings: usize,
+    pub(super) openings: usize,
     latest_status: String,
     incident: bool,
-    decisions: Vec<Decision>,
-    next_reference: Reference,
+    pub(super) decisions: Vec<Decision>,
+    pub(super) next_reference: Reference,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<super::replay::Score>,
 }
 
 impl Shadow {
     pub fn run(self) -> Result<impl Serialize> {
+        self.score()
+    }
+
+    pub(super) fn score(self) -> Result<Report> {
         let Self {
             policy,
             mut reference,
             windows,
             feedback,
         } = self;
-        let n = training_len(&policy)?;
-        ensure!(
-            reference.through_tick >= n as u64 - 1
-                && reference.streaks.len() == policy.rules.len()
-                && reference.slots.len() == policy.period as usize
-                && reference
-                    .slots
-                    .iter()
-                    .all(|s| s.bins.len() == policy.layout.width()),
-            "invalid reference"
-        );
         ensure!(
             (1..=2048).contains(&windows.len()) && windows.len() * policy.layout.width() <= 100_000,
             "shadow size outside limits"
         );
-        ensure!(
-            reference.digest
-                == fingerprint(
-                    &policy,
-                    &reference.slots,
-                    &reference.streaks,
-                    reference.through_tick
-                )?,
-            "policy or reference changed"
-        );
         let mut last = reference.through_tick;
-        let mut monitor = Monitor::from_reference(policy.clone(), reference.slots.clone(), last)?;
-        monitor.streaks = std::mem::take(&mut reference.streaks);
+        let mut monitor = reference.restore(&policy)?;
         let mut decisions = Vec::with_capacity(windows.len());
         for w in windows {
             ensure!(
@@ -173,7 +177,15 @@ impl Shadow {
             incident: latest.incident,
             next_reference: reference,
             review: feedback
-                .map(|f| f.review(&policy, &decisions))
+                .map(|f| {
+                    f.review(
+                        &policy,
+                        &decisions
+                            .iter()
+                            .map(super::replay::Entry::from)
+                            .collect::<Vec<_>>(),
+                    )
+                })
                 .transpose()?,
             decisions,
         })

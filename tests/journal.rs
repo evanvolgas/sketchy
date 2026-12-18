@@ -117,9 +117,12 @@ fn opt_in_mcp_exposes_history_without_path_selection() {
     use std::process::Stdio;
     let temp = Temp::path("mcp");
     temp.record(example()).unwrap();
+    let fit = sketchy::operations::invoke("learn", sketchy::demo::learning_request()).unwrap();
+    sketchy::learn::watch::init(&temp.0, "orders", fit).unwrap();
     let mut proc = Command::new(env!("CARGO_BIN_EXE_sketchy"))
         .arg("mcp")
         .env("SKETCHY_JOURNAL", &temp.0)
+        .env("SKETCHY_WATCH", &temp.0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -131,6 +134,8 @@ fn opt_in_mcp_exposes_history_without_path_selection() {
         json!({"method":"notifications/initialized"}),
         json!({"id":2,"method":"tools/call","params":{"name":"journal_history","arguments":{"name":"orders"}}}),
         json!({"id":3,"method":"tools/call","params":{"name":"journal_history","arguments":{"name":"orders","path":"other"}}}),
+        json!({"id":4,"method":"tools/call","params":{"name":"watch_history","arguments":{"name":"orders"}}}),
+        json!({"id":5,"method":"tools/call","params":{"name":"watch_history","arguments":{"name":"orders","path":"other"}}}),
     ] {
         let mut req = msg;
         req["jsonrpc"] = json!("2.0");
@@ -143,7 +148,10 @@ fn opt_in_mcp_exposes_history_without_path_selection() {
                     "page"
                 )
             }
-            if id == 3 {
+            if id == 4 {
+                assert_eq!(reply["result"]["structuredContent"]["through_tick"], 139);
+            }
+            if id == 3 || id == 5 {
                 assert_eq!(reply["result"]["isError"], true)
             }
         }
@@ -212,4 +220,79 @@ fn confirmed_distinct_reader_impact_can_repage_across_a_restart() {
     let mut wrong = observed(5, 85);
     wrong["observations"][0]["impact_confirmed"] = json!(false);
     assert!(temp.record(wrong).is_err());
+}
+
+#[test]
+fn watch_retries_preserve_the_checkpoint_and_review_across_batches() {
+    use sketchy::{demo::learning_request, learn::watch, operations::invoke};
+    let tmp = Temp::path("watch");
+    let name = "orders";
+    let mut req = learning_request();
+    req["costs"] = json!({"miss":200.,"false_open":2.,"late_tick":0.1,"false_active_tick":1.});
+    let fit = invoke("learn", req.clone()).unwrap();
+    let init = |v| watch::init(&tmp.0, name, v);
+    let append = |w: &[Value]| {
+        serde_json::from_value::<watch::Batch>(json!({"windows":w}))
+            .unwrap()
+            .append(&tmp.0, name)
+    };
+    let read = |v| {
+        serde_json::from_value::<watch::Query>(v)
+            .unwrap()
+            .read(&tmp.0)
+    };
+    assert!(init(json!({"status":"abstain"})).is_err());
+    assert!(!tmp.0.exists());
+    let start = init(fit.clone()).unwrap();
+    assert_eq!(start["through_tick"], 139);
+    assert_eq!(read(json!({"name":name})).unwrap()["entries"], json!([]));
+    let mut windows = (140..180)
+        .map(|tick| {
+            let mut w = req["history"][tick % 70].clone();
+            w["series"] = req["series"].clone();
+            w["layout"] = req["layout"].clone();
+            w["tick"] = json!(tick);
+            w["complete"] = json!(tick != 174);
+            if tick == 153 || tick == 154 {
+                w["nulls"] = json!(500);
+            }
+            w
+        })
+        .collect::<Vec<_>>();
+    assert!(append(&windows[1..2]).is_err());
+    assert_eq!(append(&windows[..14]).unwrap()["openings"], 1);
+    assert_eq!(append(&windows[..14]).unwrap()["inserted"], 0);
+    windows[11]["nulls"] = json!(41);
+    assert!(append(&windows[10..]).is_err());
+    windows[11]["nulls"] = req["history"][11]["nulls"].clone();
+    assert_eq!(init(fit.clone()).unwrap()["through_tick"], 153);
+    let result = append(&windows[12..]).unwrap();
+    assert_eq!(result["inserted"], 26);
+    assert_eq!(result["openings"], 0);
+    assert_eq!(result["replayed"], 2);
+    let latest = read(json!({"name":name})).unwrap();
+    assert_eq!(latest["entries"][0]["tick"], 150);
+    assert!(latest.get("review").is_none());
+    assert!(read(json!({"name":name,"incidents":[]})).is_err());
+    assert!(read(json!({"name":name,"first":139,"last":178})).is_err());
+    let incidents = json!([{"first":153,"last":154,"signal":"nulls"},{"first":174,"last":174}]);
+    let batch = read(json!({"name":name,"first":140,"last":179,"incidents":incidents})).unwrap();
+    let expected = invoke(
+        "shadow",
+        json!({"policy":fit["policy"],"reference":fit["reference"],"windows":windows,
+        "feedback":{"costs":fit["costs"],"incidents":incidents}}),
+    )
+    .unwrap();
+    assert_eq!(batch["review"], expected["review"]);
+    assert_eq!(batch["review"]["missed"], 1);
+    assert_eq!(batch["review"]["matched"], 1);
+    assert_eq!(batch["entries"][13]["transition"], "opened");
+    assert_eq!(batch["entries"][14]["transition"], Value::Null);
+    assert!(batch["entries"][0].get("evidence").is_none());
+    assert_eq!(read(json!({"name":name})).unwrap(), latest);
+    let mut changed = fit;
+    changed["budget"]["max_misses"] = json!(1);
+    assert!(init(changed.clone()).is_err());
+    changed["policy"]["period"] = json!(1);
+    assert!(watch::init(&tmp.0, "other", changed).is_err());
 }

@@ -65,6 +65,7 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `sql_history` | `plan`, `series`, `layout`, `first`, `last`, optionally `plan_id`, `rows`, `complete` | [Grouped SQL or validated input for learning](#warehouse-history). |
 | `dbt_review` | `policy`, `manifest`, `run_results`, `exit_code` | [Artifact review](../integrations/dbt/README.md) for small, approved PostgreSQL dbt Core builds. Prefer `dbt-check` locally to avoid sending private SQL. |
 | `route_backtest` | Schedule, observations, candidates, labels, costs and budgets | [Costs, missed incidents, coverage and selection](../examples/attention.json). An incomplete review prevents selection. |
+| `watch_history` | `name`, optional inclusive `first` and `last`, optional `incidents` | [Stored shadow decisions](#shadow-history) and optional review across batches. Requires server configuration. |
 | `journal_history` | `name`, optional `after_tick`, `limit`, `all_ticks` | Only when [configured at startup](#alert-journal). Returns proposed transitions and current state. |
 | `release_observation` | scheduled `dataset`, `scope`, `tick`, `receipt`, optional `visible`, `incident`, `impact_confirmed` | [Match the current head](#alert-journal) and produce one routing observation. |
 | `alert_preview` | `owner`, `dataset`, `last_good_tick`, `warn_after_ticks`, `page_after_ticks`, `observations` | [Dry-run timeline](../examples/alerts.json). One owner notice, page and resolution per episode at most by default. An independent impact generation can cause an additional page. |
@@ -101,6 +102,12 @@ JSON
 ```
 
 Run the returned SQL in your own read-only job. Send the same request again with its `plan_id`, `complete: true` and `rows` in query order. Each row starts with tick, total, nulls and invalids, followed by bin counts. For example, `[0,1200,0,0,720,480]` has 720 prices below 10. Verify finality and source identity independently. Missing ticks and inconsistent counts fail decoding. Pass the result to `learn`. Iceberg plans require a pinned `snapshot_id`.
+
+## Shadow history
+
+Follow the [watch example](learning.md#keep-the-checkpoint-between-jobs) to initialize the file and append windows from a trusted job. Set `SKETCHY_WATCH` to its absolute path before starting `sketchy mcp` or `sketchy serve`. This enables `watch_history` on MCP and `POST /v1/watch_history` on HTTP. The operation is read-only. A caller can read any named watch in that file. No caller can choose a path. Use separate files for separate trust boundaries.
+
+Send `{"name":"orders.price"}` for the latest 30 recorded ticks. Add both endpoints to select up to 2,048 ticks. Include `incidents` only with explicit endpoints and fully reviewed history. Omitting the labels leaves out `review`. This option is independent of `SKETCHY_JOURNAL`.
 
 ## Alert journal
 

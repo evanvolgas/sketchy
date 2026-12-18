@@ -5,6 +5,8 @@ mod inject;
 mod replay;
 mod season;
 mod shadow;
+#[cfg(feature = "history")]
+pub mod watch;
 
 use crate::{
     Action, Counts, Layout, Policy, Rule, Signal, Window,

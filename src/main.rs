@@ -15,6 +15,9 @@ sketchy demo [--json]
 sketchy demo learn [--request | --json]
 sketchy learn-csv SERIES TICK_COLUMN VALUE_COLUMN FILE.csv [OPTIONS.json]
 sketchy mcp | serve [PORT] | tools [--list | NAME] | call OPERATION < request.json
+sketchy watch init DB NAME < fit.json
+sketchy watch append DB NAME < windows.json
+sketchy watch read DB < query.json
 sketchy journal record DB NAME < observations.json
 sketchy journal read DB < query.json
 sketchy pg-policy JOB.json [POLICY.json]
@@ -38,6 +41,9 @@ fn help(command: Option<&str>) {
         }
         Some("pg-audit") => {
             "Use SKETCHY_PG_DSN for one read-only PostgreSQL transaction. Supply all three dbt arguments when required. Only a pass exits zero."
+        }
+        Some("watch") => {
+            r#"Use a successful learn result to initialize a local shadow watch. Append {"windows":[...]} or read {"name":"orders"}. Exact retries are safe. No alerts are sent."#
         }
         Some("journal") => {
             "Record observations from stdin or read a named schedule with a JSON query. These are proposed notifications only."
@@ -280,6 +286,24 @@ async fn main() -> Result<()> {
         ["call", name] => print_json(invoke(tool(name)?.name)?),
         ["gate"] => decision(invoke("audit")?),
         ["gate", "release"] => decision(invoke("audit_release")?),
+        #[cfg(feature = "history")]
+        ["watch", "init", db, name] => print_json(sketchy::learn::watch::init(
+            db.as_ref(),
+            name,
+            read_json(io::stdin().lock())?,
+        )?),
+        #[cfg(feature = "history")]
+        ["watch", "append", db, name] => {
+            let batch: sketchy::learn::watch::Batch =
+                serde_json::from_value(read_json(io::stdin().lock())?)?;
+            print_json(batch.append(db.as_ref(), name)?)
+        }
+        #[cfg(feature = "history")]
+        ["watch", "read", db] => {
+            let query: sketchy::learn::watch::Query =
+                serde_json::from_value(read_json(io::stdin().lock())?)?;
+            print_json(query.read(db.as_ref())?)
+        }
         #[cfg(feature = "history")]
         ["journal", "record", db, name] => {
             let preview = serde_json::from_value(read_json(io::stdin().lock())?)?;

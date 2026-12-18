@@ -53,6 +53,31 @@ jq '.feedback = {incidents: [{first: 140, last: 140, signal: "nulls"}]}' "$work/
 
 Expect one match. The review covers just this batch. `full_budget_span` requires a continuous run long enough to test the budget with every signal supported. Here one day cannot test a 30-day budget. Check `unsupported_ticks` and `blockers` even when the cost is zero. Feedback leaves decisions unchanged. To revise the policy, run `learn` again with reviewed history and test on fresh data. Keep the previous model until you approve a replacement.
 
+## Keep the checkpoint between jobs
+
+For a recurring job on one machine, use a named SQLite watch. Continue the example above with the original fit and the same next day.
+
+```sh
+db="$work/orders.sqlite"
+"$sk" watch init "$db" orders.price < "$work/fit.json"
+jq '{windows}' "$work/day.json" > "$work/batch.json"
+"$sk" watch append "$db" orders.price < "$work/batch.json" | jq '{inserted, openings}'
+"$sk" watch append "$db" orders.price < "$work/batch.json" | jq '{inserted, openings}'
+echo '{"name":"orders.price"}' | "$sk" watch read "$db"
+```
+
+The first append inserts one decision and opens one incident. The retry inserts zero and opens zero. A retry may overlap the beginning of a new batch. Each repeated tick must match exactly. New ticks must continue without gaps. A conflict rolls back the entire batch. Initializing again with the same fit keeps the current checkpoint. Use a new name for a new fit.
+
+Read the last 30 decisions by name or specify an inclusive range of up to 2,048 stored ticks. To measure misses and unnecessary openings across batches, review the whole range and include the incidents. An explicit empty array means you confirmed the entire interval was clean.
+
+```sh
+echo '{"name":"orders.price","first":140,"last":140,
+  "incidents":[{"first":140,"last":140,"signal":"nulls"}]}' |
+  "$sk" watch read "$db" | jq .review
+```
+
+The review uses the original decisions, budget and costs. It never writes labels or retrains. Choose an interval long enough to include the events and the budget span. Store the file privately. It contains the frozen model, a fingerprint per input and per-tick measurements. Disk use grows with history. Use signed 64-bit nonnegative ticks. See [read-only access from MCP and HTTP](api.md#shadow-history).
+
 ## Use your own data
 
 - **Numeric CSV** — Run `"$sk" learn-csv orders.price day price orders.csv`. Use a header and sort by consecutive unsigned integer days. Each row is one order. The command picks quantile boundaries from the first half only. An optional final JSON file supplies settings such as `{"budget_ticks":24,"max_false_opens":1}`. Limits are one million rows and 64 MiB.

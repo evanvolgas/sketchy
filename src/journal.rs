@@ -17,7 +17,7 @@ fn check_version(c: &Connection) -> Result<()> {
     ensure!(app == APP_ID && version == 1, "unsupported Sketchy journal");
     Ok(())
 }
-fn connect(path: &Path, write: bool) -> Result<Connection> {
+pub(crate) fn connect(path: &Path, write: bool) -> Result<Connection> {
     ensure!(
         path.is_absolute() || path.file_name().is_some(),
         "specify a database file"
@@ -77,7 +77,7 @@ fn connect(path: &Path, write: bool) -> Result<Connection> {
     }
     Ok(conn)
 }
-fn validate_name(name: &str) -> Result<()> {
+pub(crate) fn validate_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
             && name.len() <= 128

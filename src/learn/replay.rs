@@ -64,19 +64,65 @@ struct Rolling {
 #[serde(deny_unknown_fields)]
 pub(super) struct Feedback {
     /// Fully reviewed batch. Times outside these inclusive intervals count as clean.
-    incidents: Vec<Interval>,
+    pub incidents: Vec<Interval>,
     #[serde(default = "super::budget_ticks")]
-    budget_ticks: u64,
+    pub budget_ticks: u64,
     #[serde(default = "super::max_false_opens")]
-    max_false_opens: usize,
+    pub max_false_opens: usize,
     #[serde(default)]
-    max_misses: usize,
+    pub max_misses: usize,
     #[serde(default = "super::costs")]
-    costs: Costs,
+    pub costs: Costs,
+}
+
+// A retrospective review needs the decisions that were actually made.
+// Retain those facts without retaining incoming rows or repeated histograms.
+#[derive(Serialize, serde::Deserialize)]
+pub(super) struct Entry {
+    pub tick: u64,
+    status: String,
+    incident: bool,
+    transition: Option<String>,
+    signals: Vec<Observation>,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+struct Observation {
+    signal: Signal,
+    value: Option<f64>,
+    threshold: f64,
+    breached: bool,
+    urgent: bool,
+    active: bool,
+    transition: Option<String>,
+}
+
+impl From<&crate::Decision> for Entry {
+    fn from(d: &crate::Decision) -> Self {
+        Self {
+            tick: d.tick,
+            status: d.status.clone(),
+            incident: d.incident,
+            transition: d.transition.clone(),
+            signals: d
+                .signals
+                .iter()
+                .map(|s| Observation {
+                    signal: s.signal,
+                    value: s.value,
+                    threshold: s.threshold,
+                    breached: s.breached,
+                    urgent: s.urgent,
+                    active: s.active,
+                    transition: s.transition.map(str::to_owned),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl Feedback {
-    pub fn review(self, policy: &Policy, decisions: &[crate::Decision]) -> Result<Score> {
+    pub fn review(self, policy: &Policy, decisions: &[Entry]) -> Result<Score> {
         super::validate_budget(self.budget_ticks, self.costs)?;
         let labels = &self.incidents;
         anyhow::ensure!(
@@ -112,7 +158,7 @@ impl Feedback {
             let attributable = label.and_then(|l| l.signal).is_none_or(|signal| {
                 d.signals
                     .iter()
-                    .any(|s| s.signal == signal && s.transition == Some("opened"))
+                    .any(|s| s.signal == signal && s.transition.as_deref() == Some("opened"))
             });
             score.review_ticks += usize::from(d.status == "review");
             score.record(
