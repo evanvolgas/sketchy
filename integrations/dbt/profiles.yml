@@ -1,0 +1,13 @@
+sketchy_demo:
+  target: draft
+  outputs:
+    draft:
+      type: postgres
+      host: 127.0.0.1
+      port: "{{ env_var('SKETCHY_DEMO_PORT') | int }}"
+      user: builder
+      password: "{{ env_var('DBT_ENV_SECRET_DEMO_PASSWORD') }}"
+      dbname: sketchy
+      schema: "{{ env_var('SKETCHY_DEMO_SCHEMA') }}"
+      threads: 1
+      sslmode: disable

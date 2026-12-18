@@ -1,0 +1,32 @@
+{
+  "database": "sketchy",
+  "role": "auditor",
+  "dataset": "orders",
+  "scope": "demo",
+  "base_revision": "visible_41",
+  "base_generation": 1,
+  "candidate_revision": "draft_42",
+  "tick": 42,
+  "expected_rows": 1000,
+  "complete": true,
+  "candidate": "draft_42.orders",
+  "history": "input.history",
+  "training": [{"tick":40,"expected_rows":1000},{"tick":41,"expected_rows":1000}],
+  "ledger": "input.price_ledger",
+  "tick_column": "window_id",
+  "key_column": "order_id",
+  "contract": {
+    "mode": "append",
+    "limits": {"dbt_build":0,"duplicate_keys":0,"unit_mismatches":0},
+    "fields": [{
+      "policy": {
+        "series": "orders.price_cents.v1",
+        "layout": {"column":"price_cents","cuts":[100,200,500,1000,2500,5000,7500,9000,9500,10001]},
+        "train":2, "min_rows":100, "period":1, "open_after":2, "close_after":2,
+        "rules":[{"signal":"shape","threshold":0.05,"action":"review"},
+                 {"signal":"tail","threshold":0.01,"action":"incident"}]
+      },
+      "max_nulls":0,"max_invalid":0,"hold_on_review":false
+    }]
+  }
+}

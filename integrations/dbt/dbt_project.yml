@@ -1,0 +1,7 @@
+name: sketchy_demo
+version: '1.0.0'
+config-version: 2
+profile: sketchy_demo
+models:
+  sketchy_demo:
+    +materialized: table

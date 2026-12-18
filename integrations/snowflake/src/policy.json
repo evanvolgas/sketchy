@@ -1,0 +1,10 @@
+{
+  "series": "order_cents.v1",
+  "layout": {"column": "AMOUNT_CENTS", "cuts": [500, 10000]},
+  "train": 2, "period": 1, "min_rows": 10,
+  "open_after": 2, "close_after": 2,
+  "rules": [
+    {"signal": "shape", "threshold": 0.12, "action": "review"},
+    {"signal": "tail", "threshold": 0.1, "action": "incident"}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "series": "retail.lines.price.v1",
+  "layout": {"column":"UnitPrice", "cuts":[0,1,2,5,10,100]},
+  "train": 8, "min_rows": 200, "period": 7,
+  "open_after": 2, "close_after": 2,
+  "rules":[
+    {"signal":"shape","threshold":0.12,"action":"review"},
+    {"signal":"nulls","threshold":0.05,"urgent_threshold":0.25,"action":"incident"},
+    {"signal":"invalid","threshold":0.02,"action":"incident"},
+    {"signal":"volume","threshold":0.6,"action":"review"},
+    {"signal":"tail","threshold":0.1,"action":"review"}
+  ]
+}

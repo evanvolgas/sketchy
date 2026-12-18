@@ -1,0 +1,19 @@
+{
+  "revision": {
+    "dataset": "order_amounts",
+    "scope": "day=42",
+    "base_revision": "replace-with-published-id",
+    "base_generation": 8,
+    "candidate_revision": "replace-with-draft-id",
+    "candidate_digest": "replace-with-trusted-manifest-hash"
+  },
+  "tick": 42,
+  "expected_rows": 1000,
+  "published_rows": 990,
+  "history_rows": [958, 989],
+  "verified": false,
+  "history": "LAB.FROZEN.ORDER_HISTORY",
+  "published": "LAB.FROZEN.ORDER_BASE",
+  "candidate": "LAB.FROZEN.ORDER_DRAFT",
+  "ledger": "LAB.FROZEN.ORDER_LEDGER"
+}

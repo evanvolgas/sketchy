@@ -1,0 +1,240 @@
+-- Reference protocol for small order batches in a fresh PostgreSQL 17 database.
+-- This example deliberately stores whole sealed batches. See README before use.
+BEGIN;
+CREATE SCHEMA sk_guard AUTHORIZATION sk_owner;
+SET LOCAL ROLE sk_owner;
+SET LOCAL search_path = pg_catalog, sk_guard, pg_temp;
+REVOKE ALL ON SCHEMA sk_guard FROM PUBLIC;
+
+CREATE TABLE sk_guard.revisions (
+    dataset text NOT NULL CHECK (btrim(dataset) <> ''),
+    scope text NOT NULL CHECK (btrim(scope) <> ''),
+    revision text NOT NULL CHECK (btrim(revision) <> ''),
+    tick bigint NOT NULL CHECK (tick >= 0),
+    payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'array'),
+    row_count integer GENERATED ALWAYS AS (jsonb_array_length(payload)) STORED,
+    digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+    PRIMARY KEY (dataset, scope, revision)
+);
+
+CREATE TABLE sk_guard.heads (
+    dataset text NOT NULL,
+    scope text NOT NULL,
+    revision text NOT NULL,
+    generation bigint NOT NULL CHECK (generation >= 0),
+    policy_digest text NOT NULL CHECK (policy_digest ~ '^[0-9a-f]{64}$'),
+    policy_generation bigint NOT NULL DEFAULT 1 CHECK (policy_generation >= 1),
+    ttl_seconds integer NOT NULL CHECK (ttl_seconds BETWEEN 1 AND 86400),
+    require_attempt boolean NOT NULL DEFAULT true,
+    active_attempt bigint,
+    published_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (dataset, scope),
+    FOREIGN KEY (dataset, scope, revision) REFERENCES sk_guard.revisions
+);
+
+-- One active attempt per head, including pending and unsuccessful ones.
+-- The DB-issued attempt ID distinguishes separate runs of a deterministic audit.
+CREATE TABLE sk_guard.attempts (
+    attempt bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    dataset text NOT NULL,
+    scope text NOT NULL,
+    candidate text NOT NULL,
+    base_revision text NOT NULL,
+    base_generation bigint NOT NULL,
+    policy_digest text NOT NULL,
+    policy_generation bigint NOT NULL,
+    started_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    audit_id text CHECK (audit_id ~ '^[0-9a-f]{64}$'),
+    verdict text CHECK (verdict IN ('pass', 'hold', 'reject')),
+    revoked_at timestamptz,
+    CHECK ((audit_id IS NULL) = (verdict IS NULL)),
+    FOREIGN KEY (dataset, scope, candidate) REFERENCES sk_guard.revisions,
+    UNIQUE (dataset, scope, attempt)
+);
+ALTER TABLE sk_guard.heads ADD FOREIGN KEY (dataset, scope, active_attempt)
+    REFERENCES sk_guard.attempts (dataset, scope, attempt);
+
+CREATE UNIQUE INDEX active_attempt_idx ON sk_guard.heads(active_attempt)
+    WHERE active_attempt IS NOT NULL;
+
+CREATE TABLE sk_guard.publications (
+    attempt bigint PRIMARY KEY,
+    dataset text NOT NULL,
+    scope text NOT NULL,
+    generation bigint NOT NULL,
+    published_at timestamptz NOT NULL,
+    FOREIGN KEY (dataset, scope, attempt) REFERENCES sk_guard.attempts (dataset, scope, attempt),
+    UNIQUE (dataset, scope, generation)
+);
+
+CREATE VIEW sk_guard.revision_rows AS
+    SELECT r.dataset, r.scope, r.revision, r.tick AS window_id, x.order_id, x.price_cents
+    FROM sk_guard.revisions r CROSS JOIN LATERAL
+        jsonb_to_recordset(r.payload) AS x(order_id bigint, price_cents bigint);
+
+CREATE VIEW sk_guard.published WITH (security_barrier = true) AS
+    SELECT h.dataset, h.scope, h.revision, h.generation, r.window_id, r.order_id, r.price_cents
+    FROM sk_guard.heads h JOIN sk_guard.revision_rows r USING (dataset, scope, revision);
+
+CREATE FUNCTION sk_guard.stage(d text, s text, rev text, t bigint, rows_json jsonb)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, sk_guard, pg_temp AS $$
+DECLARE hash text;
+BEGIN
+    IF current_setting('server_encoding') <> 'UTF8' OR jsonb_typeof(rows_json) IS DISTINCT FROM 'array'
+       OR octet_length(rows_json::text) > 8000000 THEN
+        RAISE EXCEPTION 'expected an order array under the demo size limit on UTF8';
+    END IF;
+    IF EXISTS (
+        SELECT FROM jsonb_array_elements(rows_json) e
+        WHERE jsonb_typeof(e) IS DISTINCT FROM 'object'
+           OR jsonb_typeof(e->'order_id') IS DISTINCT FROM 'number'
+           OR NOT e ? 'price_cents'
+           OR jsonb_typeof(e->'price_cents') NOT IN ('number','null')
+           OR e - 'order_id' - 'price_cents' <> '{}'::jsonb
+    ) THEN
+        RAISE EXCEPTION 'invalid order shape';
+    END IF;
+    -- Verify that every value can be read in the exact integer type.
+    PERFORM order_id, price_cents FROM jsonb_to_recordset(rows_json)
+        AS x(order_id bigint, price_cents bigint);
+    hash := encode(sha256(convert_to(rows_json::text, 'UTF8')), 'hex');
+    INSERT INTO sk_guard.revisions(dataset,scope,revision,tick,payload,digest)
+        VALUES(d,s,rev,t,rows_json,hash)
+        ON CONFLICT (dataset,scope,revision) DO NOTHING;
+    IF NOT FOUND AND NOT EXISTS (
+        SELECT FROM sk_guard.revisions r
+        WHERE (r.dataset,r.scope,r.revision) = (d,s,rev)
+          AND r.tick=t AND r.digest=hash AND r.payload::text=rows_json::text
+    ) THEN
+        RAISE EXCEPTION 'revision already sealed with different data';
+    END IF;
+    RETURN hash;
+END $$;
+
+-- Bootstrap only from a separately verified initial batch.
+CREATE FUNCTION sk_guard.bootstrap(d text, s text, rev text, gen bigint, policy text, ttl integer, bind_attempt boolean DEFAULT true)
+RETURNS void LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, sk_guard, pg_temp AS $$
+    INSERT INTO sk_guard.heads(dataset,scope,revision,generation,policy_digest,ttl_seconds,require_attempt)
+        VALUES(d,s,rev,gen,policy,ttl,bind_attempt)
+$$;
+
+-- Even restoring a prior policy invalidates any previous attempt.
+CREATE FUNCTION sk_guard.configure(d text, s text, policy text, ttl integer)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, sk_guard, pg_temp AS $$
+DECLARE epoch bigint;
+BEGIN
+    UPDATE sk_guard.heads
+        SET policy_digest=policy, ttl_seconds=ttl, policy_generation=policy_generation+1,
+            active_attempt=NULL
+        WHERE dataset=d AND scope=s
+        RETURNING policy_generation INTO STRICT epoch;
+    RETURN epoch;
+END $$;
+
+CREATE FUNCTION sk_guard.begin_audit(d text, s text, rev text)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, sk_guard, pg_temp AS $$
+DECLARE h sk_guard.heads; id bigint; ts timestamptz;
+BEGIN
+    SELECT * INTO STRICT h FROM sk_guard.heads WHERE dataset=d AND scope=s FOR UPDATE;
+    IF h.revision=rev THEN RAISE EXCEPTION 'candidate already visible'; END IF;
+    ts := clock_timestamp();
+    INSERT INTO sk_guard.attempts(dataset,scope,candidate,base_revision,base_generation,
+                                  policy_digest,policy_generation,started_at,expires_at)
+        VALUES(d,s,rev,h.revision,h.generation,h.policy_digest,h.policy_generation,ts,
+               ts + make_interval(secs => h.ttl_seconds))
+        RETURNING attempt INTO id;
+    UPDATE sk_guard.heads SET active_attempt=id WHERE dataset=d AND scope=s;
+    RETURN id;
+END $$;
+
+CREATE FUNCTION sk_guard.revoke_audit(id bigint)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, sk_guard, pg_temp AS $$
+BEGIN
+    UPDATE sk_guard.heads SET active_attempt=NULL WHERE active_attempt=id;
+    IF NOT FOUND THEN RETURN false; END IF;
+    UPDATE sk_guard.attempts SET revoked_at=clock_timestamp() WHERE attempt=id;
+    RETURN true;
+END $$;
+
+-- A trusted audit job supplies a single-field or multi-field gate receipt,
+-- never a multi-output gate release. The job authenticates its evidence.
+CREATE FUNCTION sk_guard.decide(id bigint, receipt jsonb)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, sk_guard, pg_temp AS $$
+DECLARE h sk_guard.heads; a sk_guard.attempts; r sk_guard.revisions;
+        key text := receipt->>'audit_id'; v text := receipt->>'verdict';
+BEGIN
+    SELECT * INTO h FROM sk_guard.heads WHERE active_attempt=id FOR UPDATE;
+    IF NOT FOUND THEN RETURN 'inactive'; END IF;
+    SELECT * INTO STRICT a FROM sk_guard.attempts WHERE attempt=id;
+    SELECT * INTO STRICT r FROM sk_guard.revisions
+        WHERE (dataset,scope,revision)=(a.dataset,a.scope,a.candidate);
+    IF (h.require_attempt AND receipt #> '{collection,attempt_id}' IS DISTINCT FROM to_jsonb(a.attempt))
+       OR jsonb_typeof(receipt->'audit_id') IS DISTINCT FROM 'string'
+       OR key !~ '^[0-9a-f]{64}$' OR v IS NULL OR v NOT IN ('pass','hold','reject')
+       OR (v='pass' AND (receipt->'holds' IS DISTINCT FROM '[]'::jsonb
+                        OR receipt->'violations' IS DISTINCT FROM '[]'::jsonb))
+       OR receipt->'identity' IS DISTINCT FROM jsonb_build_object(
+           'dataset',a.dataset, 'scope',a.scope, 'base_revision',a.base_revision,
+           'base_generation',a.base_generation, 'candidate_revision',a.candidate,
+           'candidate_digest',r.digest, 'policy_digest',a.policy_digest,
+           'tick',r.tick, 'expected_rows',r.row_count)
+    THEN
+        PERFORM sk_guard.revoke_audit(id);
+        RETURN 'identity_mismatch';
+    END IF;
+    IF a.expires_at <= clock_timestamp() THEN RETURN 'expired'; END IF;
+    IF a.verdict IS NOT NULL THEN
+        IF (a.audit_id,a.verdict)=(key,v) THEN RETURN 'already_recorded'; END IF;
+        -- A contradictory delivery must not leave an old pass live.
+        PERFORM sk_guard.revoke_audit(id);
+        RETURN 'conflict';
+    END IF;
+    UPDATE sk_guard.attempts SET audit_id=key, verdict=v WHERE attempt=id;
+    RETURN 'recorded';
+END $$;
+
+CREATE FUNCTION sk_guard.publish(d text, s text, rev text, id bigint, key text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, sk_guard, pg_temp AS $$
+DECLARE h sk_guard.heads; a sk_guard.attempts; ts timestamptz;
+BEGIN
+    SELECT * INTO h FROM sk_guard.heads WHERE dataset=d AND scope=s FOR UPDATE;
+    IF NOT FOUND THEN RETURN 'held'; END IF;
+    SELECT * INTO a FROM sk_guard.attempts
+        WHERE attempt=id AND dataset=d AND scope=s AND candidate=rev AND audit_id=key;
+    IF NOT FOUND THEN RETURN 'held'; END IF;
+    IF EXISTS (SELECT FROM sk_guard.publications WHERE attempt=id) THEN
+        RETURN 'already_applied';
+    END IF;
+    IF h.active_attempt IS DISTINCT FROM id OR a.verdict IS DISTINCT FROM 'pass'
+       OR a.revoked_at IS NOT NULL OR h.generation<>a.base_generation
+       OR h.revision<>a.base_revision OR h.policy_generation<>a.policy_generation
+       OR h.policy_digest<>a.policy_digest THEN RETURN 'held'; END IF;
+    ts := clock_timestamp();
+    IF ts >= a.expires_at THEN RETURN 'expired'; END IF;
+    UPDATE sk_guard.heads
+        SET revision=rev, generation=h.generation+1, active_attempt=NULL, published_at=ts
+        WHERE dataset=d AND scope=s;
+    INSERT INTO sk_guard.publications VALUES(id,d,s,h.generation+1,ts);
+    RETURN 'applied';
+END $$;
+
+REVOKE ALL ON ALL TABLES IN SCHEMA sk_guard FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA sk_guard FROM PUBLIC;
+GRANT USAGE ON SCHEMA sk_guard TO sk_authority,sk_writer,sk_observer,sk_auditor,sk_publisher,sk_reader;
+GRANT SELECT ON sk_guard.published TO sk_reader;
+GRANT SELECT ON sk_guard.heads,sk_guard.revisions,sk_guard.revision_rows,sk_guard.attempts,
+    sk_guard.publications TO sk_observer;
+GRANT EXECUTE ON FUNCTION sk_guard.stage TO sk_writer;
+GRANT EXECUTE ON FUNCTION sk_guard.bootstrap,sk_guard.configure TO sk_authority;
+GRANT EXECUTE ON FUNCTION sk_guard.begin_audit,sk_guard.decide TO sk_auditor;
+GRANT EXECUTE ON FUNCTION sk_guard.revoke_audit TO sk_auditor,sk_authority;
+GRANT EXECUTE ON FUNCTION sk_guard.publish TO sk_publisher;
+COMMIT;

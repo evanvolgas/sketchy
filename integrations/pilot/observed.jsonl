@@ -1,0 +1,6 @@
+{"scenario":"failed","verdict":"reject","publication":"skipped","visible":"visible_41|1|1000"}
+{"scenario":"omitted","verdict":"hold","publication":"skipped","visible":"visible_41|1|1000"}
+{"scenario":"empty","verdict":"reject","publication":"skipped","visible":"visible_41|1|1000"}
+{"scenario":"changed","verdict":"reject","publication":"skipped","visible":"visible_41|1|1000"}
+{"scenario":"masked","verdict":"reject","publication":"skipped","visible":"visible_41|1|1000"}
+{"scenario":"valid","verdict":"pass","publication":"applied","visible":"draft_42|2|1000"}

@@ -1,0 +1,139 @@
+{
+  "policy": {
+    "model": "model.sketchy_demo.orders",
+    "tests": [
+      "test.sketchy_demo.unique_order_keys",
+      "test.sketchy_demo.ledger_matches"
+    ],
+    "database": "sketchy",
+    "schema": "draft_47",
+    "alias": "orders",
+    "invocation_id": "bb29702d-3071-4bfa-bfee-fce219775852"
+  },
+  "exit_code": 0,
+  "manifest": {
+    "metadata": {
+      "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json",
+      "dbt_version": "1.11.17",
+      "adapter_type": "postgres",
+      "invocation_id": "bb29702d-3071-4bfa-bfee-fce219775852"
+    },
+    "nodes": {
+      "model.sketchy_demo.orders": {
+        "unique_id": "model.sketchy_demo.orders",
+        "resource_type": "model",
+        "database": "sketchy",
+        "schema": "draft_47",
+        "alias": "orders",
+        "relation_name": "\"sketchy\".\"draft_47\".\"orders\"",
+        "compiled": true,
+        "compiled_code": "-- The faulty build swaps two prices, preserving every individual price count.\nselect order_id, window_id,\n    \n    price_cents\n     as price_cents\nfrom \"sketchy\".\"input\".\"orders_input\"",
+        "config": {
+          "enabled": true,
+          "materialized": "table",
+          "fail_calc": null,
+          "limit": null,
+          "where": null
+        },
+        "depends_on": {
+          "nodes": [
+            "source.sketchy_demo.source_system.orders_input"
+          ]
+        }
+      },
+      "test.sketchy_demo.ledger_matches": {
+        "unique_id": "test.sketchy_demo.ledger_matches",
+        "resource_type": "test",
+        "database": "sketchy",
+        "schema": "draft_47_dbt_test__audit",
+        "alias": "ledger_matches",
+        "relation_name": null,
+        "compiled": true,
+        "compiled_code": "with draft as (\n    select * from \"sketchy\".\"draft_47\".\"orders\"\n), ledger as (\n    select * from \"sketchy\".\"input\".\"price_ledger\"\n)\nselect coalesce(draft.order_id, ledger.order_id) as order_id\nfrom draft\nfull outer join ledger using (order_id)\nwhere draft.order_id is null or ledger.order_id is null\n   or draft.window_id is distinct from ledger.window_id\n   or draft.price_cents is distinct from ledger.price_cents",
+        "config": {
+          "enabled": true,
+          "materialized": "test",
+          "fail_calc": "count(*)",
+          "limit": null,
+          "where": null
+        },
+        "depends_on": {
+          "nodes": [
+            "source.sketchy_demo.source_system.price_ledger",
+            "model.sketchy_demo.orders"
+          ]
+        }
+      },
+      "test.sketchy_demo.unique_order_keys": {
+        "unique_id": "test.sketchy_demo.unique_order_keys",
+        "resource_type": "test",
+        "database": "sketchy",
+        "schema": "draft_47_dbt_test__audit",
+        "alias": "unique_order_keys",
+        "relation_name": null,
+        "compiled": true,
+        "compiled_code": "select order_id\nfrom \"sketchy\".\"draft_47\".\"orders\"\ngroup by order_id\nhaving order_id is null or count(*) <> 1",
+        "config": {
+          "enabled": true,
+          "materialized": "test",
+          "fail_calc": "count(*)",
+          "limit": null,
+          "where": null
+        },
+        "depends_on": {
+          "nodes": [
+            "model.sketchy_demo.orders"
+          ]
+        }
+      }
+    }
+  },
+  "run_results": {
+    "metadata": {
+      "dbt_schema_version": "https://schemas.getdbt.com/dbt/run-results/v6.json",
+      "dbt_version": "1.11.17",
+      "invocation_id": "bb29702d-3071-4bfa-bfee-fce219775852"
+    },
+    "args": {
+      "which": "build",
+      "empty": false,
+      "sample": null,
+      "defer": false
+    },
+    "results": [
+      {
+        "unique_id": "model.sketchy_demo.orders",
+        "compiled": true,
+        "compiled_code": "-- The faulty build swaps two prices, preserving every individual price count.\nselect order_id, window_id,\n    \n    price_cents\n     as price_cents\nfrom \"sketchy\".\"input\".\"orders_input\"",
+        "relation_name": "\"sketchy\".\"draft_47\".\"orders\"",
+        "status": "success",
+        "failures": null,
+        "adapter_response": {
+          "rows_affected": 1000
+        }
+      },
+      {
+        "unique_id": "test.sketchy_demo.ledger_matches",
+        "compiled": true,
+        "compiled_code": "with draft as (\n    select * from \"sketchy\".\"draft_47\".\"orders\"\n), ledger as (\n    select * from \"sketchy\".\"input\".\"price_ledger\"\n)\nselect coalesce(draft.order_id, ledger.order_id) as order_id\nfrom draft\nfull outer join ledger using (order_id)\nwhere draft.order_id is null or ledger.order_id is null\n   or draft.window_id is distinct from ledger.window_id\n   or draft.price_cents is distinct from ledger.price_cents",
+        "relation_name": null,
+        "status": "pass",
+        "failures": 0,
+        "adapter_response": {
+          "rows_affected": 1
+        }
+      },
+      {
+        "unique_id": "test.sketchy_demo.unique_order_keys",
+        "compiled": true,
+        "compiled_code": "select order_id\nfrom \"sketchy\".\"draft_47\".\"orders\"\ngroup by order_id\nhaving order_id is null or count(*) <> 1",
+        "relation_name": null,
+        "status": "pass",
+        "failures": 0,
+        "adapter_response": {
+          "rows_affected": 1
+        }
+      }
+    ]
+  }
+}

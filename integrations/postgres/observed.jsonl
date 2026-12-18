@@ -1,0 +1,4 @@
+{"scenario":"swapped","attempt":1,"verdict":"reject","decision":"recorded","publish":"skipped","visible":{"revision":"old","generation":8,"first_price_cents":199}}
+{"scenario":"incomplete","attempt":2,"verdict":"hold","decision":"recorded","publish":"skipped","visible":{"revision":"old","generation":8,"first_price_cents":199}}
+{"scenario":"misdirected","attempt":3,"verdict":"pass","decision":"identity_mismatch","publish":"skipped","visible":{"revision":"old","generation":8,"first_price_cents":199}}
+{"scenario":"corrected","attempt":5,"verdict":"pass","decision":"recorded","publish":"applied","visible":{"revision":"good","generation":9,"first_price_cents":200}}

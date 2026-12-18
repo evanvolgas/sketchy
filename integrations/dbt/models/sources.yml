@@ -1,0 +1,7 @@
+version: 2
+sources:
+  - name: source_system
+    schema: input
+    tables:
+      - name: orders_input
+      - name: price_ledger

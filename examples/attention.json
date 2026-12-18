@@ -1,0 +1,32 @@
+{
+  "dataset": "orders",
+  "owner": "commerce-data",
+  "last_good_tick": 0,
+  "observations": [
+    {"tick":1,"verdict":"hold","published":false,"reason":"One late partition"},
+    {"tick":2,"verdict":"pass","published":true,"incident":false,"impact_confirmed":false,"reason":"Readers current"},
+    {"tick":3,"verdict":"hold","published":false,"reason":"Partial intake"},
+    {"tick":4,"verdict":"hold","published":false,"reason":"Resubmission pending"},
+    {"tick":5,"verdict":"pass","published":true,"incident":false,"impact_confirmed":false,"reason":"Correction visible"},
+    {"tick":6,"verdict":"hold","published":false,"reason":"Manifest unavailable"},
+    {"tick":7,"verdict":"hold","published":false,"reason":"Release waiting"},
+    {"tick":8,"published":false,"reason":"Job stopped"},
+    {"tick":9,"published":false,"reason":"Job still offline"},
+    {"tick":10,"verdict":"pass","published":true,"incident":false,"impact_confirmed":false,"reason":"Service restored"}
+  ],
+  "labels": [
+    {"first":1,"last":2,"needed":"clean"},
+    {"first":3,"last":4,"needed":"owner"},
+    {"first":5,"last":5,"needed":"clean"},
+    {"first":6,"last":9,"needed":"page"},
+    {"first":10,"last":10,"needed":"clean"}
+  ],
+  "candidates": [
+    {"warn_after_ticks":1,"page_after_ticks":2},
+    {"warn_after_ticks":2,"page_after_ticks":3},
+    {"warn_after_ticks":3,"page_after_ticks":5},
+    {"warn_after_ticks":2,"page_after_ticks":4}
+  ],
+  "costs":{"miss_owner":12,"miss_page":60,"owner_notice":1,"page":5,"late_tick":1},
+  "budgets":{"max_misses":0,"max_missed_pages":0,"max_owner_notices":2,"max_pages":1,"max_delay_ticks":2}
+}

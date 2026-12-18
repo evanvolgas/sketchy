@@ -1,0 +1,215 @@
+#![cfg(feature = "history")]
+use serde_json::{Value, json};
+use sketchy::journal::{Query, record};
+use std::{fs, path::PathBuf, process::Command};
+struct Temp(PathBuf);
+impl Temp {
+    fn path(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "sketchy-journal-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path.join("state.db"))
+    }
+    fn record(&self, body: Value) -> anyhow::Result<Value> {
+        record(&self.0, "orders", serde_json::from_value(body)?)
+    }
+    fn history(&self, after: u64, all: bool) -> Value {
+        serde_json::from_value::<Query>(
+            json!({"name":"orders","after_tick":after,"all_ticks":all,"limit":2}),
+        )
+        .unwrap()
+        .read(&self.0)
+        .unwrap()
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+fn example() -> Value {
+    serde_json::from_str(include_str!("../examples/alerts.json")).unwrap()
+}
+fn part(range: std::ops::Range<usize>) -> Value {
+    let mut input = example();
+    input["observations"] = Value::Array(input["observations"].as_array().unwrap()[range].to_vec());
+    input
+}
+#[test]
+fn durable_restart_cursor_and_retries() {
+    let temp = Temp::path("resume");
+    let first = temp.record(part(0..2)).unwrap();
+    assert_eq!(first["events"][0]["route"], "owner");
+    let more = temp.record(part(1..5)).unwrap();
+    assert_eq!(more["duplicates"], 1);
+    assert_eq!(more["events"][0]["route"], "page");
+    assert_eq!(more["state"]["active_since"], 2);
+    let end = temp.record(part(5..6)).unwrap();
+    assert_eq!(end["events"][0]["route"], "resolve");
+    let retry = temp.record(example()).unwrap();
+    assert_eq!(retry["events"], json!([]));
+    assert_eq!(retry["duplicates"], 6);
+    let page = temp.history(0, false);
+    assert_eq!(page["items"][0]["event"], first["events"][0]);
+    assert_eq!(page["after_tick"], 4);
+    assert_eq!(page["more"], true);
+    let page = temp.history(4, false);
+    assert_eq!(page["items"][0]["event"], end["events"][0]);
+    assert_eq!(page["more"], false);
+    assert_eq!(page["after_tick"], 6);
+    assert_eq!(temp.history(0, true)["items"][0]["event"], Value::Null);
+}
+#[test]
+fn atomic_conflict_gap_and_policy_change() {
+    let temp = Temp::path("atomic");
+    temp.record(part(0..1)).unwrap();
+    let mut changed = part(0..2);
+    changed["observations"][0]["reason"] = json!("altered history");
+    assert!(temp.record(changed).is_err());
+    let mut changed = part(1..3);
+    changed["observations"][1]["tick"] = json!(5);
+    assert!(temp.record(changed).is_err());
+    assert_eq!(temp.history(0, true)["state"]["tick"], 1);
+    let mut renamed = example();
+    renamed["owner"] = json!("someone-else");
+    assert!(temp.record(renamed).is_err());
+    assert_eq!(temp.record(part(1..6)).unwrap()["written"], 5);
+}
+#[test]
+fn one_writer_wins_duplicate_race() {
+    let temp = Temp::path("race");
+    let counts = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| s.spawn(|| temp.record(example()).unwrap()["written"].as_u64().unwrap()))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).sum::<u64>()
+    });
+    assert_eq!(counts, 6);
+}
+#[test]
+fn cannot_read_unrelated_database_or_create_on_lookup() {
+    let temp = Temp::path("foreign");
+    let read = || {
+        serde_json::from_value::<Query>(json!({"name":"orders"}))
+            .unwrap()
+            .read(&temp.0)
+    };
+    assert!(read().is_err());
+    assert!(!temp.0.exists());
+    rusqlite::Connection::open(&temp.0)
+        .unwrap()
+        .execute_batch("CREATE TABLE user_rows(value TEXT);")
+        .unwrap();
+    let before = fs::read(&temp.0).unwrap();
+    assert!(temp.record(example()).is_err());
+    assert!(read().is_err());
+    assert_eq!(before, fs::read(&temp.0).unwrap());
+}
+#[test]
+fn opt_in_mcp_exposes_history_without_path_selection() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let temp = Temp::path("mcp");
+    temp.record(example()).unwrap();
+    let mut proc = Command::new(env!("CARGO_BIN_EXE_sketchy"))
+        .arg("mcp")
+        .env("SKETCHY_JOURNAL", &temp.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut tx = proc.stdin.take().unwrap();
+    let mut rx = BufReader::new(proc.stdout.take().unwrap()).lines();
+    for msg in [
+        json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+        json!({"method":"notifications/initialized"}),
+        json!({"id":2,"method":"tools/call","params":{"name":"journal_history","arguments":{"name":"orders"}}}),
+        json!({"id":3,"method":"tools/call","params":{"name":"journal_history","arguments":{"name":"orders","path":"other"}}}),
+    ] {
+        let mut req = msg;
+        req["jsonrpc"] = json!("2.0");
+        writeln!(tx, "{req}").unwrap();
+        if let Some(id) = req["id"].as_u64() {
+            let reply: Value = serde_json::from_str(&rx.next().unwrap().unwrap()).unwrap();
+            if id == 2 {
+                assert_eq!(
+                    reply["result"]["structuredContent"]["items"][1]["event"]["route"],
+                    "page"
+                )
+            }
+            if id == 3 {
+                assert_eq!(reply["result"]["isError"], true)
+            }
+        }
+    }
+    drop(tx);
+    assert!(proc.wait().unwrap().success());
+}
+
+#[test]
+fn recovery_confirmation_survives_restart_retry_and_relapse() {
+    let temp = Temp::path("recovery");
+    let mut start = part(0..2);
+    start["recovery_ticks"] = json!(2);
+    assert_eq!(temp.record(start).unwrap()["events"][0]["route"], "owner");
+    let ok = |tick| {
+        let mut req = part(5..6);
+        req["recovery_ticks"] = json!(2);
+        req["observations"][0]["tick"] = json!(tick);
+        req
+    };
+    let first = temp.record(ok(3)).unwrap();
+    assert_eq!(first["events"], json!([]));
+    assert_eq!(first["state"]["last_good_tick"], 0);
+    assert_eq!(first["state"]["recovery_progress"], 1);
+    assert_eq!(temp.record(ok(3)).unwrap()["duplicates"], 1);
+    assert!(temp.record(part(3..4)).is_err());
+    let mut relapse = ok(4);
+    relapse["observations"][0]["incident"] = Value::Null;
+    let page = temp.record(relapse).unwrap();
+    assert_eq!(page["events"][0]["route"], "page");
+    assert_eq!(page["events"][0]["age_ticks"], 4);
+    assert_eq!(page["events"][0]["episode_start"], 2);
+    assert_eq!(temp.record(ok(5)).unwrap()["events"], json!([]));
+    let end = temp.record(ok(6)).unwrap();
+    assert_eq!(end["events"][0]["route"], "resolve");
+    assert_eq!(end["state"]["last_good_tick"], 6);
+    assert_eq!(temp.record(ok(7)).unwrap()["state"]["last_good_tick"], 7);
+}
+
+#[test]
+fn confirmed_distinct_reader_impact_can_repage_across_a_restart() {
+    let temp = Temp::path("external");
+    let observed = |tick, generation| {
+        let mut req = part(0..1);
+        let x = &mut req["observations"][0];
+        x["tick"] = json!(tick);
+        x["impact_confirmed"] = json!(true);
+        x["impact_generation"] = json!(generation);
+        req
+    };
+    let first = temp.record(observed(1, 83)).unwrap();
+    assert_eq!(first["events"][0]["impact_generation"], 83);
+    assert_eq!(temp.record(observed(2, 83)).unwrap()["events"], json!([]));
+    assert!(temp.record(observed(3, 82)).is_err());
+    assert_eq!(temp.history(0, false)["state"]["tick"], 2);
+    let next = temp.record(observed(3, 84)).unwrap();
+    assert_eq!(next["events"][0]["route"], "page");
+    assert_eq!(next["events"][0]["episode_start"], 1);
+    assert_ne!(
+        next["events"][0]["event_id"],
+        first["events"][0]["event_id"]
+    );
+    assert_eq!(temp.record(observed(3, 84)).unwrap()["duplicates"], 1);
+    assert_eq!(temp.record(observed(4, 84)).unwrap()["events"], json!([]));
+    assert!(temp.record(observed(5, 0)).is_err());
+    let mut wrong = observed(5, 85);
+    wrong["observations"][0]["impact_confirmed"] = json!(false);
+    assert!(temp.record(wrong).is_err());
+}

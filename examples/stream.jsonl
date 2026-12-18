@@ -1,0 +1,15 @@
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":0,"offset":0,"tick":0,"payload":{"batch":{"bins":[8,2],"nulls":0,"invalid":0}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":1,"offset":0,"tick":1,"payload":{"batch":{"bins":[6,2],"nulls":2,"invalid":0}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":0,"offset":1,"tick":0,"payload":{"watermark":{"rows":10}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":1,"offset":1,"tick":0,"payload":{"batch":{"bins":[8,2],"nulls":0,"invalid":0}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":1,"offset":2,"tick":0,"payload":{"watermark":{"rows":10}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":1,"offset":0,"tick":1,"payload":{"batch":{"bins":[6,2],"nulls":2,"invalid":0}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":1,"offset":3,"tick":1,"payload":{"watermark":{"rows":10}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":0,"offset":2,"tick":1,"payload":{"batch":{"bins":[6,2],"nulls":2,"invalid":0}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":0,"offset":3,"tick":1,"payload":{"watermark":{"rows":10}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":0,"offset":4,"tick":2,"payload":{"batch":{"bins":[6,2],"nulls":2,"invalid":0}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":0,"offset":5,"tick":2,"payload":{"watermark":{"rows":10}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":1,"offset":4,"tick":2,"payload":{"batch":{"bins":[6,2],"nulls":2,"invalid":0}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":1,"offset":5,"tick":2,"payload":{"watermark":{"rows":10}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":0,"offset":6,"tick":3,"payload":{"watermark":{"rows":0}}}
+{"series":"orders.v1","layout":{"column":"price","cuts":[10]},"partition":1,"offset":6,"tick":3,"payload":"missing"}

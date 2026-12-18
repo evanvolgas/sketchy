@@ -1,0 +1,42 @@
+{
+  "mode": "replace",
+  "limits": {
+    "duplicate_keys": 0,
+    "unit_mismatches": 0
+  },
+  "fields": [
+    {
+      "policy": {
+        "series": "price_cents.v1",
+        "layout": {
+          "column": "price_cents",
+          "cuts": [
+            500,
+            10000
+          ]
+        },
+        "train": 2,
+        "period": 1,
+        "min_rows": 100,
+        "open_after": 2,
+        "close_after": 2,
+        "rules": [
+          {
+            "signal": "shape",
+            "threshold": 0.12,
+            "action": "review"
+          },
+          {
+            "signal": "tail",
+            "threshold": 0.02,
+            "action": "incident"
+          }
+        ]
+      },
+      "max_nulls": 0,
+      "max_invalid": 0,
+      "hold_on_review": false,
+      "max_replacement_shape": 0.25
+    }
+  ]
+}

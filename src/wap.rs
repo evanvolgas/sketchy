@@ -1,0 +1,441 @@
+//! Write–audit–publish. A deterministic pre-publication decision, never a write.
+//! The publisher must authenticate the receipt and compare revisions atomically.
+use crate::{Action, Decision, Evidence, Monitor, Policy, Window, compare};
+use anyhow::{Result, ensure};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Revision {
+    pub dataset: String,
+    /// Exact publication scope, e.g. one business partition.
+    pub scope: String,
+    pub base_revision: String,
+    /// Monotone publication generation prevents reuse after rollback.
+    pub base_generation: u64,
+    pub candidate_revision: String,
+    /// Content or immutable manifest fingerprint supplied by the trusted job.
+    pub candidate_digest: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Append,
+    Replace,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub policy: Policy,
+    /// Absolute permitted counts per candidate, independent of drift.
+    pub max_nulls: u64,
+    pub max_invalid: u64,
+    /// When false, keep review rules visible without holding the release.
+    pub hold_on_review: bool,
+    /// Optional same-tick discrepancy limit against the old partition for replacements.
+    pub max_replacement_shape: Option<f64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Contract {
+    pub mode: Mode,
+    /// Every required series must be supplied exactly once.
+    pub fields: Vec<Field>,
+    /// Keys identify independent checks, values are maximum allowed violation counts.
+    pub limits: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceSet {
+    /// Approved prior profiles only. The candidate must never enter training.
+    pub history: Vec<Window>,
+    /// For replacement, a same-tick profile from the expected published revision.
+    pub published: Option<Window>,
+    pub candidate: Window,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Audit {
+    pub revision: Revision,
+    pub contract: Contract,
+    pub tick: u64,
+    /// Independent manifest count for the candidate scope.
+    pub expected_rows: u64,
+    /// Observed counts of violations. An absent required result holds publication.
+    pub checks: BTreeMap<String, u64>,
+    /// Map from contract series names to profiles.
+    pub profiles: BTreeMap<String, EvidenceSet>,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    #[serde(flatten)]
+    pub revision: Revision,
+    pub tick: u64,
+    pub expected_rows: u64,
+    pub policy_digest: String,
+}
+#[derive(Debug, Serialize)]
+pub struct Outcome {
+    pub seasonal: Decision,
+    pub replacement: Option<Evidence>,
+}
+#[derive(Debug, Serialize)]
+pub struct Receipt {
+    pub identity: Identity,
+    pub audit_id: String,
+    pub verdict: &'static str,
+    pub violations: Vec<String>,
+    pub holds: Vec<String>,
+    pub warnings: Vec<String>,
+    pub fields: BTreeMap<String, Outcome>,
+}
+pub(crate) fn digest(value: impl Serialize) -> Result<String> {
+    struct Writer(Sha256);
+    impl std::io::Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = Writer(Sha256::new());
+    serde_json::to_writer(&mut writer, &value)?;
+    hex(&writer.0.finalize())
+}
+pub(crate) fn hex(bytes: &[u8]) -> Result<String> {
+    let mut id = String::with_capacity(64);
+    for byte in bytes {
+        write!(id, "{byte:02x}")?;
+    }
+    Ok(id)
+}
+impl Contract {
+    pub fn digest(&self) -> Result<String> {
+        ensure!(
+            (1..=32).contains(&self.fields.len()),
+            "expected 1..32 fields"
+        );
+        ensure!(
+            !self.limits.is_empty() && self.limits.keys().all(|s| !s.trim().is_empty()),
+            "require at least one named independent check"
+        );
+        let mut names = BTreeSet::new();
+        for f in &self.fields {
+            f.policy.validate()?;
+            ensure!(names.insert(&f.policy.series), "duplicate series");
+            if let Some(x) = f.max_replacement_shape {
+                ensure!(
+                    self.mode == Mode::Replace && (0.0..=1.).contains(&x),
+                    "invalid replacement limit"
+                );
+            }
+        }
+        digest(("sketchy-contract-v1", self))
+    }
+}
+
+impl Audit {
+    pub fn run(&self) -> Result<Receipt> {
+        let r = &self.revision;
+        ensure!(
+            [
+                &r.dataset,
+                &r.scope,
+                &r.base_revision,
+                &r.candidate_revision,
+                &r.candidate_digest
+            ]
+            .iter()
+            .all(|v| !v.trim().is_empty()),
+            "blank revision identity"
+        );
+        ensure!(
+            r.base_revision != r.candidate_revision,
+            "candidate must be a distinct revision"
+        );
+        let policy_digest = self.contract.digest()?;
+        let mut result = Receipt {
+            identity: Identity {
+                revision: r.clone(),
+                tick: self.tick,
+                expected_rows: self.expected_rows,
+                policy_digest,
+            },
+            audit_id: String::new(),
+            verdict: "hold",
+            violations: vec![],
+            holds: vec![],
+            warnings: vec![],
+            fields: BTreeMap::new(),
+        };
+        ensure!(
+            self.profiles.keys().all(|k| self
+                .contract
+                .fields
+                .iter()
+                .any(|f| &f.policy.series == k)),
+            "unexpected series"
+        );
+        ensure!(
+            self.checks
+                .keys()
+                .all(|k| self.contract.limits.contains_key(k)),
+            "unexpected check"
+        );
+        for (name, max) in &self.contract.limits {
+            match self.checks.get(name) {
+                None => result.holds.push(format!("missing check {name}")),
+                Some(n) if n > max => result
+                    .violations
+                    .push(format!("{name} has {n} violations, limit {max}")),
+                _ => (),
+            }
+        }
+        let mut published_rows = None;
+        for f in &self.contract.fields {
+            let p = &f.policy;
+            let name = &p.series;
+            let Some(set) = self.profiles.get(name) else {
+                result.holds.push(format!("missing field {name}"));
+                continue;
+            };
+            let w = &set.candidate;
+            ensure!(
+                w.tick == self.tick && w.series == *name && w.layout == p.layout,
+                "candidate scope mismatch"
+            );
+            w.counts.validate(&p.layout)?;
+            if !w.complete {
+                result.holds.push(format!("{name} incomplete candidate"));
+                continue;
+            }
+            if w.counts.rows() != self.expected_rows {
+                result.violations.push(format!(
+                    "{name} has {} rows, expected {}",
+                    w.counts.rows(),
+                    self.expected_rows
+                ));
+            }
+            if w.counts.nulls > f.max_nulls {
+                result.violations.push(format!(
+                    "{name} null count {} exceeds {}",
+                    w.counts.nulls, f.max_nulls
+                ));
+            }
+            if w.counts.invalid > f.max_invalid {
+                result.violations.push(format!(
+                    "{name} invalid count {} exceeds {}",
+                    w.counts.invalid, f.max_invalid
+                ));
+            }
+            let replacement = match (self.contract.mode, &set.published) {
+                (Mode::Append, None) => None,
+                (Mode::Append, Some(_)) => {
+                    anyhow::bail!("append has a published same-tick profile")
+                }
+                (Mode::Replace, Some(old)) if old.complete => {
+                    ensure!(
+                        old.series == *name && old.layout == p.layout && old.tick == self.tick,
+                        "published scope mismatch"
+                    );
+                    let e = compare(&p.layout, &old.counts, 1, &w.counts)?;
+                    if published_rows
+                        .replace(old.counts.rows())
+                        .is_some_and(|previous| previous != old.counts.rows())
+                    {
+                        result
+                            .holds
+                            .push(format!("{name} inconsistent published row totals"));
+                    }
+                    if let Some(limit) = f.max_replacement_shape {
+                        if old.counts.valid() < p.min_rows || w.counts.valid() < p.min_rows {
+                            result
+                                .holds
+                                .push(format!("{name} unsupported replacement comparison"));
+                        } else if e.shape.is_none_or(|v| v - limit > 4. * f64::EPSILON) {
+                            result
+                                .holds
+                                .push(format!("{name} replacement shape exceeded limit"));
+                        }
+                    }
+                    Some(e)
+                }
+                (Mode::Replace, _) => {
+                    result
+                        .holds
+                        .push(format!("{name} missing complete published comparison"));
+                    None
+                }
+            };
+            let mut m = Monitor::new(p.clone())?;
+            for h in &set.history {
+                m.observe(h.clone())?;
+            }
+            let d = m.observe(w.clone())?;
+            if d.learning || d.evidence.is_none() || d.signals.iter().any(|s| s.value.is_none()) {
+                result.holds.push(format!("{name} insufficient evidence"));
+            }
+            if d.gap {
+                result.holds.push(format!("{name} preceding tick absent"));
+            }
+            if set.history.last().is_some_and(|h| !h.complete) {
+                result
+                    .holds
+                    .push(format!("{name} preceding tick incomplete"));
+            }
+            if d.incident {
+                result.holds.push(format!("{name} active incident"));
+            }
+            for s in d.signals.iter().filter(|s| s.breached) {
+                let unit = if s.signal == crate::Signal::Volume {
+                    "%"
+                } else {
+                    " percentage points"
+                };
+                let reason = format!(
+                    "{name} {:?} changed by {:.4}{unit}, threshold {:.4}{unit}",
+                    s.signal,
+                    100. * s.value.expect("a breached rule has a measurement"),
+                    100. * s.threshold
+                );
+                if f.hold_on_review || s.action == Action::Incident {
+                    result.holds.push(reason);
+                } else {
+                    result.warnings.push(reason);
+                }
+            }
+            result.fields.insert(
+                name.clone(),
+                Outcome {
+                    seasonal: d,
+                    replacement,
+                },
+            );
+        }
+        result.verdict = if !result.violations.is_empty() {
+            "reject"
+        } else if !result.holds.is_empty() {
+            "hold"
+        } else {
+            "pass"
+        };
+        result.audit_id = digest(("sketchy-audit-v1", self, result.verdict))?;
+        Ok(result)
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Recheck {
+    pub audit: Audit,
+    /// ID from a previously trusted receipt. This hash alone is not authorization.
+    pub audit_id: String,
+    /// Current state from the publisher, including its independently approved policy digest.
+    pub current: Identity,
+}
+impl Recheck {
+    pub fn run(self) -> Result<serde_json::Value> {
+        let receipt = self.audit.run()?;
+        let unchanged = self.current == receipt.identity && self.audit_id == receipt.audit_id;
+        Ok(
+            serde_json::json!({"eligible":unchanged && receipt.verdict=="pass","unchanged":unchanged,"verdict":receipt.verdict,"atomic_check_still_required":true}),
+        )
+    }
+}
+
+/// Public releases may span tables. The manifest comes from a trusted publisher.
+/// A receipt describes a decision about one proposed catalog move.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub base_commit: String,
+    pub candidate_commit: String,
+    /// Required output aliases mapped to the exact independently expected revisions.
+    pub manifest: BTreeMap<String, Identity>,
+    pub outputs: BTreeMap<String, Audit>,
+    /// Independent cross-output constraints such as orphan keys or reconciliation.
+    pub limits: BTreeMap<String, u64>,
+    pub checks: BTreeMap<String, u64>,
+}
+impl Release {
+    pub fn run(&self) -> Result<serde_json::Value> {
+        ensure!(
+            !self.base_commit.trim().is_empty()
+                && !self.candidate_commit.trim().is_empty()
+                && self.base_commit != self.candidate_commit,
+            "invalid catalog revisions"
+        );
+        ensure!(
+            (1..=32).contains(&self.manifest.len())
+                && self.manifest.keys().all(|s| !s.trim().is_empty()),
+            "invalid release manifest"
+        );
+        ensure!(
+            !self.limits.is_empty() && self.limits.keys().all(|s| !s.trim().is_empty()),
+            "missing cross-output contract"
+        );
+        ensure!(
+            self.outputs.keys().all(|k| self.manifest.contains_key(k))
+                && self.checks.keys().all(|k| self.limits.contains_key(k)),
+            "unexpected output or check"
+        );
+        let mut receipts = BTreeMap::new();
+        let mut holds = Vec::new();
+        let mut violations = Vec::new();
+        let mut scopes = BTreeSet::new();
+        for (alias, expected) in &self.manifest {
+            ensure!(
+                scopes.insert((&expected.revision.dataset, &expected.revision.scope)),
+                "duplicate dataset scope in manifest"
+            );
+            if let Some(audit) = self.outputs.get(alias) {
+                let receipt = audit.run()?;
+                if &receipt.identity != expected {
+                    holds.push(format!("{alias} identity differs from manifest"));
+                }
+                match receipt.verdict {
+                    "pass" => (),
+                    "reject" => violations.push(format!("{alias} rejected")),
+                    _ => holds.push(format!("{alias} held")),
+                }
+                receipts.insert(alias, receipt);
+            } else {
+                holds.push(format!("{alias} absent"));
+            }
+        }
+        for (k, max) in &self.limits {
+            match self.checks.get(k) {
+                None => holds.push(format!("missing cross-output check {k}")),
+                Some(n) if n > max => {
+                    violations.push(format!("{k} has {n} violations, limit {max}"))
+                }
+                _ => (),
+            }
+        }
+        let verdict = if !violations.is_empty() {
+            "reject"
+        } else if !holds.is_empty() {
+            "hold"
+        } else {
+            "pass"
+        };
+        let release_id = digest(("sketchy-release-v1", self, verdict))?;
+        Ok(
+            serde_json::json!({"base_commit":self.base_commit,"candidate_commit":self.candidate_commit,
+           "release_id":release_id,"verdict":verdict,"violations":violations,"holds":holds,"receipts":receipts}),
+        )
+    }
+}
