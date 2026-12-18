@@ -13,8 +13,8 @@ type Graph = BTreeMap<String, Option<Vec<String>>>;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Investigation {
     release: Release,
-    /// ID from an independently retained audit_release result.
-    release_id: String,
+    /// Fingerprint of the full result from an independently retained audit_release receipt.
+    receipt_digest: String,
     /// Every output alias and referenced node. [] asserts a source, null means unknown.
     parents: Graph,
     /// Output alias → required local check → comparison source in parents.
@@ -72,13 +72,14 @@ impl Investigation {
     pub(crate) fn run(mut self) -> Result<Value> {
         let receipt = self.release.evaluate()?;
         ensure!(
-            receipt.release_id == self.release_id,
-            "release differs from retained decision"
+            receipt.fingerprint()? == self.receipt_digest,
+            "recomputed release differs from the retained decision or its evidence"
         );
         normalize(&mut self.parents)?;
         let upstream = closure(&self.parents)?;
         let mut reached = BTreeSet::<&str>::new();
         let mut statuses = BTreeMap::new();
+        let mut findings = BTreeMap::new();
         for (alias, expected) in &self.release.manifest {
             let name = alias.as_str();
             let Some(inputs) = upstream.get(name) else {
@@ -92,6 +93,13 @@ impl Investigation {
                 Some(r) => r.verdict,
             };
             statuses.insert(name, status);
+            if let Some(r) = receipt.receipts.get(name).filter(|_| status != "pass") {
+                findings.insert(
+                    name,
+                    json!({"verdict":r.verdict, "warnings":r.warnings,
+                    "holds":r.holds, "violations":r.violations}),
+                );
+            }
         }
         let mut comparisons = vec![];
         for (alias, checks) in &self.references {
@@ -115,9 +123,20 @@ impl Investigation {
                     .union(rhs)
                     .filter(|&n| self.parents[*n].is_none())
                     .collect::<Vec<_>>();
+                // An in-release source is useful only for the exact revision under review.
+                let unresolved = rhs
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        matches!(
+                            statuses.get(id),
+                            Some(&"identity_mismatch" | &"absent" | &"reject" | &"hold")
+                        )
+                    })
+                    .collect::<Vec<_>>();
                 let overlap = if !shared.is_empty() {
                     "shared_inputs"
-                } else if !unknown.is_empty() {
+                } else if !unknown.is_empty() || !unresolved.is_empty() {
                     "unknown"
                 } else {
                     "no_declared_overlap"
@@ -127,10 +146,11 @@ impl Investigation {
                     _ if statuses[name] == "identity_mismatch" => "identity_mismatch",
                     None => "missing",
                     Some(n) if n > limit => "failed",
+                    _ if !unresolved.is_empty() => "unresolved_reference",
                     _ => "passed",
                 };
                 comparisons.push(json!({"output":name,"check":check,"source":source,"result":result,
-                    "violations":observed,"limit":limit,"lineage":overlap,"shared_inputs":shared,"unknown_inputs":unknown}));
+                    "violations":observed,"limit":limit,"lineage":overlap,"shared_inputs":shared,"unknown_inputs":unknown,"unresolved_outputs":unresolved}));
             }
         }
         ensure!(reached.len() == upstream.len(), "unrelated node in lineage");
@@ -149,7 +169,9 @@ impl Investigation {
                     _ => unresolved.push(name),
                 }
             }
-            if !changed.is_empty() && changed.len() + quiet.len() + unresolved.len() >= 2 {
+            if (!changed.is_empty() || !unresolved.is_empty())
+                && changed.len() + quiet.len() + unresolved.len() >= 2
+            {
                 common_inputs.insert(
                     node,
                     json!({"flagged":changed,"quiet":quiet,"unresolved":unresolved}),
@@ -158,14 +180,14 @@ impl Investigation {
         }
         let id = digest((
             "sketchy-investigation-v1",
-            &self.release_id,
+            &self.receipt_digest,
             &self.parents,
             &self.references,
         ))?;
         Ok(
-            json!({"advisory_only":true,"investigation_id":id,"release_id":self.release_id,
+            json!({"advisory_only":true,"investigation_id":id,"release_id":receipt.release_id,"receipt_digest":self.receipt_digest,
             "release_verdict":receipt.verdict,"violations":receipt.violations,"holds":receipt.holds,
-            "outputs":statuses,"comparisons":comparisons,"common_inputs":common_inputs,
+            "outputs":statuses,"findings":findings,"comparisons":comparisons,"common_inputs":common_inputs,
             "limitations":"Only listed comparison sources are traced. Declared lineage cannot prove independence, root cause, authorization or publication."}),
         )
     }

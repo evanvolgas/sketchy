@@ -2,7 +2,8 @@ use serde_json::{Value, json};
 use sketchy::operations::invoke;
 
 fn replay(mut v: Value) -> Value {
-    v["release_id"] = invoke("audit_release", v["release"].clone()).unwrap()["release_id"].clone();
+    v["receipt_digest"] =
+        invoke("audit_release", v["release"].clone()).unwrap()["receipt_digest"].clone();
     v
 }
 fn args() -> Value {
@@ -86,4 +87,44 @@ fn unbound_references_and_invalid_lineage_are_errors() {
         *x.pointer_mut(path).unwrap() = value;
         assert!(invoke("investigate_release", x).is_err(), "{path}");
     }
+}
+
+#[test]
+fn a_matching_release_id_cannot_authenticate_the_original_warnings() {
+    let mut x = args();
+    x["receipt_digest"] =
+        invoke("audit_release", x["release"].clone()).unwrap()["release_id"].clone();
+    assert!(invoke("investigate_release", x).is_err());
+}
+
+#[test]
+fn unresolved_checks_preserve_reasons_and_incomplete_reference_paths() {
+    let mut x = args();
+    x["release"]["outputs"]["orders"]["checks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("duplicate_keys");
+    x["release"]["outputs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("payments");
+    x["parents"]["exchange"] = json!(["payments"]);
+    x["parents"]["payments"] = json!([]);
+    let out = investigate(replay(x.clone()));
+    assert_eq!(
+        out["findings"]["orders"]["holds"],
+        json!(["missing check duplicate_keys"])
+    );
+    assert_eq!(out["comparisons"][0]["lineage"], "unknown");
+    assert_eq!(out["comparisons"][0]["result"], "unresolved_reference");
+    assert_eq!(
+        out["comparisons"][0]["unresolved_outputs"],
+        json!(["payments"])
+    );
+    x["parents"]["payments"] = json!(["fx"]);
+    let out = investigate(replay(x));
+    assert_eq!(
+        out["common_inputs"]["fx"]["unresolved"],
+        json!(["orders", "payments"])
+    );
 }

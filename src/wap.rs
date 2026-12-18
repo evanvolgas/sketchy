@@ -381,9 +381,20 @@ pub(crate) struct ReleaseReceipt<'a> {
     pub receipts: BTreeMap<&'a str, Receipt>,
 }
 
+impl ReleaseReceipt<'_> {
+    // The release ID commits the request and top-level verdict. Also bind
+    // individual outcomes, including warnings, across engine revisions.
+    pub(crate) fn fingerprint(&self) -> Result<String> {
+        digest(("sketchy-release-receipt-v1", self))
+    }
+}
+
 impl Release {
     pub fn run(&self) -> Result<serde_json::Value> {
-        Ok(serde_json::to_value(self.evaluate()?)?)
+        let receipt = self.evaluate()?;
+        let mut value = serde_json::to_value(&receipt)?;
+        value["receipt_digest"] = receipt.fingerprint()?.into();
+        Ok(value)
     }
 
     pub(crate) fn evaluate(&self) -> Result<ReleaseReceipt<'_>> {
@@ -458,4 +469,15 @@ impl Release {
             receipts,
         })
     }
+}
+
+#[test]
+fn release_fingerprint_covers_the_decision_details() {
+    let release: Release =
+        serde_json::from_str(include_str!("../examples/wap/release.json")).unwrap();
+    let mut receipt = release.evaluate().unwrap();
+    let original = release.run().unwrap();
+    receipt.receipts.get_mut("orders").unwrap().warnings.clear();
+    assert_eq!(original["release_id"], receipt.release_id);
+    assert_ne!(original["receipt_digest"], receipt.fingerprint().unwrap());
 }
