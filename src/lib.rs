@@ -11,6 +11,7 @@ pub mod calibration;
 pub mod dbt;
 pub mod demo;
 pub mod gradual;
+mod investigation;
 pub mod joint;
 #[cfg(feature = "history")]
 pub mod journal;

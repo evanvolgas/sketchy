@@ -370,8 +370,23 @@ pub struct Release {
     pub limits: BTreeMap<String, u64>,
     pub checks: BTreeMap<String, u64>,
 }
+#[derive(Serialize)]
+pub(crate) struct ReleaseReceipt<'a> {
+    base_commit: &'a str,
+    candidate_commit: &'a str,
+    pub release_id: String,
+    pub verdict: &'static str,
+    pub violations: Vec<String>,
+    pub holds: Vec<String>,
+    pub receipts: BTreeMap<&'a str, Receipt>,
+}
+
 impl Release {
     pub fn run(&self) -> Result<serde_json::Value> {
+        Ok(serde_json::to_value(self.evaluate()?)?)
+    }
+
+    pub(crate) fn evaluate(&self) -> Result<ReleaseReceipt<'_>> {
         ensure!(
             !self.base_commit.trim().is_empty()
                 && !self.candidate_commit.trim().is_empty()
@@ -411,7 +426,7 @@ impl Release {
                     "reject" => violations.push(format!("{alias} rejected")),
                     _ => holds.push(format!("{alias} held")),
                 }
-                receipts.insert(alias, receipt);
+                receipts.insert(alias.as_str(), receipt);
             } else {
                 holds.push(format!("{alias} absent"));
             }
@@ -433,9 +448,14 @@ impl Release {
             "pass"
         };
         let release_id = digest(("sketchy-release-v1", self, verdict))?;
-        Ok(
-            serde_json::json!({"base_commit":self.base_commit,"candidate_commit":self.candidate_commit,
-           "release_id":release_id,"verdict":verdict,"violations":violations,"holds":holds,"receipts":receipts}),
-        )
+        Ok(ReleaseReceipt {
+            base_commit: &self.base_commit,
+            candidate_commit: &self.candidate_commit,
+            release_id,
+            verdict,
+            violations,
+            holds,
+            receipts,
+        })
     }
 }

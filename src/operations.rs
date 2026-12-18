@@ -117,6 +117,8 @@ operations! {
         "Simulate owner, page and recovery messages for one audited publication schedule. No messages are sent.",
     "audit_release": crate::wap::Release =>
         "Evaluate one Write Audit Publish release with a trusted manifest, per-output audits and cross-table checks. Does not move the catalog pointer.",
+    "investigate_release": crate::investigation::Investigation =>
+        "Replay an exact release, expose shared inputs behind checks and show unaffected outputs alongside warnings. Declared lineage only. Never grants publication authority.",
     "audit": crate::wap::Audit =>
         "Evaluate a private Write Audit Publish candidate against a required contract and trusted history. Return pass, hold or reject with evidence. Never publishes.",
     "recheck": crate::wap::Recheck =>
