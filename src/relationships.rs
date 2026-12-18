@@ -23,6 +23,12 @@ pub struct Relationships {
     history: Vec<Row>,
     /// Same columns and units. Use null for missing data and integers for exact arithmetic.
     current: Vec<Row>,
+    /// Return violated rules first. Counts always cover every validated rule.
+    #[serde(default)]
+    offset: usize,
+    /// Suggestions per page, default 12.
+    #[schemars(range(min = 1, max = 128))]
+    limit: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -266,6 +272,8 @@ fn informative(terms: &[&(&str, Numbers)], target: &Numbers, part: Range<usize>)
 
 impl Relationships {
     pub fn run(self) -> Result<serde_json::Value> {
+        let limit = self.limit.unwrap_or(12);
+        ensure!((1..=128).contains(&limit), "expected 1..128 suggestions");
         let end = self.history.len();
         let n = end + self.current.len();
         ensure!(
@@ -370,10 +378,22 @@ impl Relationships {
         } else {
             "no_exceptions"
         };
+        let total = search.suggestions.len();
+        ensure!(self.offset <= total, "offset exceeds available suggestions");
+        // Keep ordering independent of map insertion order. Show unsupported
+        // rules before intact ones so missing coverage is not buried.
+        search.suggestions.sort_by_key(|r| {
+            (
+                std::cmp::Reverse(r.violations),
+                std::cmp::Reverse(r.unsupported),
+            )
+        });
+        let next = (self.offset + limit).min(total);
         Ok(serde_json::json!({"advisory_only":true,"status":status,
+            "offset":self.offset,"remaining":total-next,"next_offset":(next<total).then_some(next),
             "training_rows":search.split,"validation_rows":end-search.split,"current_rows":n-end,
             "proposed":search.proposed,"validated":search.suggestions.len(),
             "affected_rows":search.affected.iter().filter(|v|**v).count(),
-            "violated":violated,"incomplete":incomplete,"suggestions":search.suggestions}))
+            "violated":violated,"incomplete":incomplete,"suggestions":&search.suggestions[self.offset..next]}))
     }
 }

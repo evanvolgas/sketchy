@@ -156,3 +156,28 @@ fn cancelling_inputs_cannot_pad_a_relationship() {
             .any(|s| s["kind"] == "sum")
     );
 }
+
+#[test]
+fn duplicated_columns_do_not_multiply_affected_rows_or_flood_the_first_page() {
+    let history = (1..=64)
+        .map(|i| {
+            json!({"a":i,"b":i,"c":i,"d":i,"e":i,
+        "f":i,"g":i,"h":i,"t":2*i})
+        })
+        .collect::<Vec<_>>();
+    let mut current = history[0].clone();
+    current["t"] = json!(3);
+    let mut args = json!({"history":history,"current":[current]});
+    let first = invoke("relationships", args.clone()).unwrap();
+    assert_eq!(first["status"], "review");
+    assert_eq!(first["affected_rows"], 1);
+    assert_eq!(first["suggestions"].as_array().unwrap().len(), 12);
+    assert_eq!(first["suggestions"][0]["violations"], 1);
+    assert_eq!(first["next_offset"], 12);
+    args["offset"] = first["next_offset"].clone();
+    args["limit"] = json!(128);
+    let next = invoke("relationships", args).unwrap();
+    assert_eq!(next["affected_rows"], 1);
+    assert_eq!(next["remaining"], 0);
+    assert_ne!(first["suggestions"][0], next["suggestions"][0]);
+}
