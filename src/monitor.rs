@@ -41,6 +41,15 @@ pub struct Rule {
     /// An optional higher severity that opens immediately on a supported observation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub urgent_threshold: Option<f64>,
+    /// Optional frozen multipliers indexed by tick modulo period.
+    /// Apply to both the regular and urgent thresholds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phase_scale: Vec<f64>,
+}
+impl Rule {
+    pub(crate) fn scale(&self, slot: usize) -> f64 {
+        self.phase_scale.get(slot).copied().unwrap_or(1.)
+    }
 }
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +95,15 @@ impl Policy {
             ensure!(
                 rule.signal != Signal::Tail || !self.layout.cuts.is_empty(),
                 "tail requires numeric cuts"
+            );
+            ensure!(
+                rule.phase_scale.is_empty()
+                    || (rule.phase_scale.len() == self.period as usize
+                        && rule.phase_scale.iter().all(|s| (0.25..=4.).contains(s)
+                            && (rule.threshold * s).is_finite()
+                            && rule.threshold * s > 0.
+                            && rule.urgent_threshold.is_none_or(|u| (u * s).is_finite()))),
+                "expected one finite phase scale from 0.25 to 4 per slot"
             );
             if let Some(urgent) = rule.urgent_threshold {
                 ensure!(
@@ -144,22 +162,30 @@ impl Streak {
         self.breaches = 0;
         self.clear = 0;
     }
-    pub(crate) fn update(&mut self, policy: &Policy, rule: &Rule, value: Option<f64>) -> Reading {
+    pub(crate) fn update(
+        &mut self,
+        policy: &Policy,
+        rule: &Rule,
+        value: Option<f64>,
+        slot: usize,
+    ) -> Reading {
         let was_active = self.active;
         // Allow relative rounding error at the threshold. An absolute
         // epsilon could make one row count as two in a very large window.
         let meets = |limit: f64| {
             value.is_some_and(|x| x > 0. && (x >= limit || limit - x <= 4. * f64::EPSILON * limit))
         };
-        let breached = meets(rule.threshold);
-        let urgent = rule.urgent_threshold.is_some_and(meets);
+        let scale = rule.scale(slot);
+        let threshold = rule.threshold * scale;
+        let breached = meets(threshold);
+        let urgent = rule.urgent_threshold.is_some_and(|u| meets(u * scale));
         if breached {
             self.breaches = self.breaches.saturating_add(1);
             self.clear = 0;
             if rule.action == Action::Incident && (urgent || self.breaches >= policy.open_after) {
                 self.active = true;
             }
-        } else if value.is_some() && !meets(0.8 * rule.threshold) {
+        } else if value.is_some() && !meets(0.8 * threshold) {
             self.breaches = 0;
             self.clear = self.clear.saturating_add(1);
             if self.clear >= policy.close_after {
@@ -179,7 +205,7 @@ impl Streak {
             signal: rule.signal,
             action: rule.action,
             value,
-            threshold: rule.threshold,
+            threshold,
             breached,
             urgent,
             transition,
@@ -326,7 +352,7 @@ impl Monitor {
         if let Some(e) = &evidence {
             for (streak, rule) in self.streaks.iter_mut().zip(&p.rules) {
                 let value = rule.signal.measure(e, p.min_rows);
-                signals.push(streak.update(p, rule, value));
+                signals.push(streak.update(p, rule, value, slot as usize));
             }
             status = if signals.iter().any(|s| s.breached) {
                 "review"

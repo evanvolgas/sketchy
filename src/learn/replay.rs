@@ -130,13 +130,14 @@ impl Feedback {
 }
 
 impl State {
-    fn step(&mut self, policy: &Policy, values: &[Option<f64>]) -> u8 {
+    fn step(&mut self, policy: &Policy, tick: u64, values: &[Option<f64>]) -> u8 {
+        let slot = (tick % policy.period) as usize;
         self.streaks.resize_with(values.len(), Streak::default);
         let before = self.active;
         self.active = false;
         let mut opened = 0;
         for (i, (rule, &value)) in policy.rules.iter().zip(values).enumerate() {
-            let reading = self.streaks[i].update(policy, rule, value);
+            let reading = self.streaks[i].update(policy, rule, value, slot);
             self.active |= reading.active;
             if reading.transition == Some("opened") {
                 opened |= 1 << i;
@@ -267,11 +268,17 @@ impl Score {
 
     // Replay held-out training residuals to avoid rewarding thresholds that
     // were quiet only by luck in a short tuning block. Never carry this state.
-    pub fn penalize_background(&mut self, request: &Learn, policy: &Policy, rows: &[Values]) {
+    pub fn penalize_background(
+        &mut self,
+        request: &Learn,
+        policy: &Policy,
+        start: u64,
+        rows: &[Values],
+    ) {
         let mut state = State::default();
         let mut cost = 0.;
-        for row in rows {
-            if state.step(policy, row) != 0 {
+        for (i, row) in rows.iter().enumerate() {
+            if state.step(policy, start + i as u64, row) != 0 {
                 cost += request.costs.false_open;
             }
             if state.active {
@@ -368,7 +375,13 @@ impl<'a> Block<'a> {
                 }
                 let mut variant = usize::from(held_out);
                 for (phase, indices) in starts.iter().enumerate() {
-                    let n = indices.len().min(2 * 6_usize.div_ceil(period));
+                    // The safety veto uses the largest shift. Exercise every
+                    // eligible start, including recovery after a real incident.
+                    let n = if change == shifts[2] {
+                        indices.len()
+                    } else {
+                        indices.len().min(2 * 6_usize.div_ceil(period))
+                    };
                     let before = scenario.tested;
                     for k in 0..n {
                         // Stagger the selected cycle across successive phases.
@@ -404,12 +417,90 @@ impl<'a> Block<'a> {
         })
     }
 
-    pub fn background(&self, i: usize) -> Vec<f64> {
+    pub fn background(&self, i: usize, rule: &crate::Rule, period: u64) -> Vec<f64> {
         self.rows
             .iter()
-            .filter(|r| r.incident.is_none())
-            .filter_map(|r| r.actual[i])
+            .enumerate()
+            .filter(|(_, r)| r.incident.is_none())
+            .filter_map(|(j, r)| {
+                r.actual[i].map(|v| v / rule.scale(((self.first + j as u64) % period) as usize))
+            })
             .collect()
+    }
+
+    // An isolated failure in unreviewed tuning data can raise its own
+    // threshold. Flag one example for the owner without inventing a label
+    // or changing the policy, the budget or the later holdout.
+    pub fn review_hint(
+        &self,
+        policy: &Policy,
+        training: &[Values],
+        noise: &[super::Noise],
+    ) -> Option<serde_json::Value> {
+        let mut state = State::default();
+        let openings = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                (state.step(policy, self.first + i as u64, &row.actual) != 0).then_some(i)
+            })
+            .collect::<Vec<_>>();
+        let mut hint = None;
+        let mut best = 0.;
+        let gap = policy.close_after as usize;
+        for (j, rule) in policy.rules.iter().enumerate() {
+            let Some(values) = self
+                .rows
+                .iter()
+                .map(|r| r.actual[j])
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let base = training
+                .iter()
+                .filter_map(|row| row[j])
+                .fold(noise[j].median_row_fraction, f64::max);
+            let (i, &value) = values
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))?;
+            if value <= base {
+                continue;
+            }
+            // The full excursion and a return to normal on both sides must
+            // be visible. Never infer resolution across a missing tick.
+            let Some(left) = values[..i].iter().rposition(|&v| v <= base) else {
+                continue;
+            };
+            let Some(right) = values[i..].iter().position(|&v| v <= base) else {
+                continue;
+            };
+            let first = left + 1;
+            let last = i + right - 1;
+            if openings
+                .iter()
+                .any(|&k| (first.saturating_sub(gap)..=last + gap).contains(&k))
+            {
+                continue;
+            }
+            let reference = values[..first]
+                .iter()
+                .chain(&values[last + 1..])
+                .copied()
+                .fold(base, f64::max);
+            let ratio = value / reference;
+            if ratio >= 2. && ratio > best {
+                best = ratio;
+                hint = Some(
+                    serde_json::json!({"tick":self.first+i as u64,"signal":rule.signal,
+                    "first":self.first+first as u64,"last":self.first+last as u64,
+                    "value":value, "comparison_peak":reference, "ratio":ratio}),
+                );
+            }
+        }
+        hint
     }
 
     pub fn score(&self, request: &Learn, policy: &Policy, state: &mut State) -> Score {
@@ -421,30 +512,59 @@ impl<'a> Block<'a> {
             ..Score::default()
         };
         state.rolling.span = request.budget_ticks;
+        let mut before = Vec::new();
+        let mut clean = State::default();
+        let mut fault = State::default();
         for (i, row) in self.rows.iter().enumerate() {
             let tick = self.first + i as u64;
+            // All trials have the same observed first step. For single-tick
+            // faults only the targeted rule can earn a hit, and only if the
+            // series was quiet before and after that step.
+            if !row.trials.is_empty() {
+                before.clone_from(&state.streaks);
+            }
+            let active = state.active;
+            let opened = state.step(policy, tick, &row.actual);
             for trial in &row.trials {
                 let scenario = &mut score.synthetic[trial.group];
-                let mut clean = state.clone();
-                let mut fault = state.clone();
-                let mut delay = None;
-                for (j, values) in trial.changed.iter().enumerate() {
-                    let natural = clean.step(policy, &self.rows[i + j].actual);
-                    let injected = fault.step(policy, values);
-                    if natural != 0 || injected != 0 {
-                        if natural == 0 && injected & (1 << trial.rule) != 0 {
-                            delay = Some(j);
+                let delay = if trial.changed.len() == 1 {
+                    let idx = trial.rule;
+                    let mut rule_state = before.get(idx).cloned().unwrap_or_default();
+                    (!active
+                        && opened == 0
+                        && rule_state
+                            .update(
+                                policy,
+                                &policy.rules[idx],
+                                trial.changed[0][idx],
+                                (tick % policy.period) as usize,
+                            )
+                            .active)
+                        .then_some(0)
+                } else {
+                    clean.streaks.clone_from(&before);
+                    fault.streaks.clone_from(&before);
+                    clean.active = active;
+                    fault.active = active;
+                    let mut delay = None;
+                    for (j, values) in trial.changed.iter().enumerate() {
+                        let natural = clean.step(policy, tick + j as u64, &self.rows[i + j].actual);
+                        let injected = fault.step(policy, tick + j as u64, values);
+                        if natural != 0 || injected != 0 {
+                            if natural == 0 && injected & (1 << trial.rule) != 0 {
+                                delay = Some(j);
+                            }
+                            break;
                         }
-                        break;
                     }
-                }
+                    delay
+                };
                 if let Some(d) = delay {
                     scenario.delay_ticks += d;
                 } else {
                     scenario.missed += 1;
                 }
             }
-            let opened = state.step(policy, &row.actual);
             score.review_ticks += usize::from(state.streaks.iter().any(Streak::breached));
             let label = row.incident.map(|idx| &self.labels[idx]);
             let attributable = label.and_then(|l| l.signal).is_none_or(|signal| {
@@ -497,19 +617,18 @@ impl<'a> Block<'a> {
             }
         }
         let c = request.costs;
-        let trials = score
-            .synthetic
-            .iter()
-            .map(|s| s.tested)
-            .sum::<usize>()
-            .max(1);
-        let synthetic_cost = score
-            .synthetic
-            .iter()
-            .map(|s| c.miss * s.missed as f64 + c.late_tick * s.delay_ticks as f64)
-            .sum::<f64>()
-            / trials as f64;
-        score.cost += synthetic_cost;
+        // More start times improve precision without giving the largest
+        // faults more weight than smaller or longer scenarios.
+        let mut tested = 0;
+        let mut total = 0.;
+        for s in &score.synthetic {
+            if s.tested > 0 {
+                tested += 1;
+                total += (c.miss * s.missed as f64 + c.late_tick * s.delay_ticks as f64)
+                    / s.tested as f64;
+            }
+        }
+        score.cost += total / tested.max(1) as f64;
         score
     }
 }

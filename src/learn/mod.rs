@@ -183,6 +183,7 @@ impl Learn {
                     action: Action::Incident,
                     threshold: 1.,
                     urgent_threshold: None,
+                    phase_scale: vec![],
                 })
                 .collect(),
         };
@@ -229,6 +230,7 @@ impl Learn {
         let (tune_labels, test_labels) =
             labels.split_at(labels.partition_point(|l| l.first < windows[end].tick));
         let mut reference = shadow::freeze(&template, &windows[..split], last)?;
+        scale_for_season(&mut template, &reference.slots);
         let tuning = Block::new(
             &template,
             &reference.slots,
@@ -248,7 +250,14 @@ impl Learn {
         let (bounds, background) =
             noise_estimates(&template, &tuning, &reference.slots, &windows[..split])?;
         report["noise"] = json!(bounds);
-        let (best, candidates) = select(&self, &tuning, &template, &bounds, &background);
+        let (best, candidates) = select(
+            &self,
+            &tuning,
+            &template,
+            &bounds,
+            windows[0].tick,
+            &background,
+        );
         report["candidates"] = candidates;
         let Some((policy, score, mut state)) = best else {
             report["blockers"] = json!(["too_little_background"]);
@@ -274,6 +283,10 @@ impl Learn {
         let mut limits = vec![];
         if self.incidents.is_none() {
             limits.push("unreviewed_history");
+            if let Some(hint) = tuning.review_hint(&policy, &background, &bounds) {
+                limits.push("isolated_tuning_change");
+                report["review_hint"] = hint;
+            }
         }
         if test_labels.is_empty() {
             limits.push("no_labeled_holdout_failures");
@@ -300,12 +313,41 @@ impl Learn {
     }
 }
 
+// Different seasonal traffic levels can have very different sampling noise.
+// Use expected support only. An outage cannot raise its own alert threshold.
+fn scale_for_season(policy: &mut Policy, slots: &[Counts]) {
+    for rule in &mut policy.rules {
+        if rule.signal == Signal::Volume {
+            continue;
+        }
+        let support = slots
+            .iter()
+            .map(|s| match rule.signal {
+                Signal::Shape | Signal::Tail => s.valid(),
+                _ => s.rows(),
+            })
+            .collect::<Vec<_>>();
+        let mut sorted = support.clone();
+        sorted.sort_unstable();
+        if sorted[sorted.len() - 1] <= 2 * sorted[0] {
+            continue;
+        }
+        let typical = sorted[sorted.len() / 2] as f64;
+        rule.phase_scale = support
+            .iter()
+            .map(|&n| (typical / n as f64).sqrt().clamp(0.25, 4.))
+            .collect();
+    }
+}
+
 // Noise scales are per signal. Sweep sensitivity jointly so the interruption
 // budget applies to the entire series, including correlated breaches.
 #[derive(serde::Serialize)]
 struct Noise {
     signal: Signal,
     supported_ticks: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    phase_scale: Vec<f64>,
     median: f64,
     interquartile_range: f64,
     peak: f64,
@@ -342,11 +384,13 @@ fn noise_estimates(
 
     let mut bounds = Vec::new();
     for (i, rule) in template.rules.iter().enumerate() {
-        let mut deltas = block.background(i);
+        let mut deltas = block.background(i, rule, template.period);
         if deltas.len() < 8 {
             return Ok((vec![], residuals));
         }
-        deltas.extend(residuals.iter().filter_map(|r| r[i]));
+        deltas.extend(residuals.iter().zip(training).filter_map(|(r, w)| {
+            r[i].map(|v| v / rule.scale((w.tick % template.period) as usize))
+        }));
         deltas.sort_by(f64::total_cmp);
         let quantile = |q: usize| deltas[(q * deltas.len()).div_ceil(100) - 1];
 
@@ -364,6 +408,7 @@ fn noise_estimates(
         bounds.push(Noise {
             signal: rule.signal,
             supported_ticks: deltas.len(),
+            phase_scale: rule.phase_scale.clone(),
             median: quantile(50),
             interquartile_range: quantile(75) - quantile(25),
             peak: quantile(100),
@@ -395,6 +440,7 @@ impl Noise {
             signal: self.signal,
             action: Action::Incident,
             threshold,
+            phase_scale: self.phase_scale.clone(),
             urgent_threshold: (open_after > 1 && urgent > threshold).then_some(urgent),
         }
     }
@@ -407,6 +453,7 @@ fn select(
     tuning: &Block,
     template: &Policy,
     bounds: &[Noise],
+    start: u64,
     background: &[Values],
 ) -> (Option<Choice>, Value) {
     // Start near the center of the search so equal scores on constant
@@ -427,7 +474,7 @@ fn select(
         }
         let mut state = State::default();
         let mut score = tuning.score(request, &policy, &mut state);
-        score.penalize_background(request, &policy, background);
+        score.penalize_background(request, &policy, start, background);
         tested += 1;
         eligible += usize::from(score.eligible());
         if best

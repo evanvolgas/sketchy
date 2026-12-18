@@ -204,6 +204,7 @@ mod tests {
                 action: Action::Incident,
                 threshold: 0.2,
                 urgent_threshold: None,
+                phase_scale: vec![],
             }],
         }
     }

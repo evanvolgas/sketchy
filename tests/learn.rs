@@ -267,7 +267,10 @@ fn a_weekly_challenge_cannot_sample_only_one_day() {
     let clean = learn(req.clone());
     for scenario in clean["holdout"]["synthetic"].as_array().unwrap() {
         assert_eq!(scenario["tested_phases"], 7);
-        assert_eq!(scenario["tested"], 14);
+        assert_eq!(
+            scenario["tested"],
+            if scenario["change"] == 0.25 { 84 } else { 14 }
+        );
     }
     // Five days expect elevated nulls. Simulated +25 pp faults would
     // disappear into that baseline. Testing only day 0 hid the misses.
@@ -278,7 +281,7 @@ fn a_weekly_challenge_cannot_sample_only_one_day() {
     }
     let result = learn(req);
     assert_eq!(result["status"], "abstain");
-    assert_eq!(result["tuning"]["synthetic"][3]["missed"], 10);
+    assert_eq!(result["tuning"]["synthetic"][3]["missed"], 60);
 }
 
 #[test]
@@ -297,4 +300,96 @@ fn learned_policies_are_invariant_to_signal_order_and_signed_zero() {
     req["signals"] = json!(["nulls", "shape", "volume"]);
     req["layout"]["cuts"] = json!([0.0]);
     assert_eq!(a, learn(req));
+}
+
+#[test]
+fn heavy_and_light_seasons_use_frozen_limits_in_both_replay_and_shadow() {
+    let mut req = steady();
+    req["signals"] = json!(["shape"]);
+    req["period"] = json!(3);
+    for i in 0..140 {
+        req["history"][i] = json!({"bins":if i%3==0 {[3500,1500]}else{[35000,15000]},"nulls":0,"invalid":0,"tick":i+5});
+    }
+    let fit = learn(req.clone());
+    assert_eq!(fit["status"], "shadow");
+    let scale = &fit["policy"]["rules"][0]["phase_scale"];
+    assert_eq!(scale[0], 1.);
+    assert_eq!(scale[1], 1.);
+    assert_eq!(scale[2], 10_f64.sqrt());
+    let mut windows = req["history"].as_array().unwrap().clone();
+    for tick in 145..151 {
+        windows.push(json!({"tick":tick,"bins":[352,148],"nulls":0,"invalid":0}));
+    }
+    for w in &mut windows {
+        w["series"] = req["series"].clone();
+        w["layout"] = req["layout"].clone();
+        w["complete"] = json!(true);
+    }
+    let replay = invoke("replay", json!({"policy":fit["policy"],"windows":windows})).unwrap();
+    let result = invoke(
+        "shadow",
+        json!({"policy":fit["policy"],"reference":fit["reference"],"windows":&windows[140..]}),
+    )
+    .unwrap();
+    assert_eq!(
+        result["decisions"].as_array().unwrap(),
+        &replay["decisions"].as_array().unwrap()[140..]
+    );
+    for decision in result["decisions"].as_array().unwrap() {
+        let slot = decision["slot"].as_u64().unwrap() as usize;
+        let nominal = fit["policy"]["rules"][0]["threshold"].as_f64().unwrap();
+        assert_eq!(
+            decision["signals"][0]["threshold"],
+            nominal * scale[slot].as_f64().unwrap()
+        );
+    }
+    for bad in [json!([1., 1.]), json!([0., 1., 1.]), json!([1., 5., 1.])] {
+        let mut policy = fit["policy"].clone();
+        policy["rules"][0]["phase_scale"] = bad;
+        assert!(invoke("replay", json!({"policy":policy,"windows":windows})).is_err());
+    }
+}
+
+#[test]
+fn test_every_large_fault_start_including_real_recovery() {
+    let mut req = steady();
+    req["history"] = json!(vec![req["history"][0].clone(); 448]);
+    let mut labels = vec![];
+    for i in [349, 377, 405, 433] {
+        spike(&mut req, i, 200);
+        spike(&mut req, i + 1, 200);
+        labels.push(json!({"first":i,"last":i+1,"signal":"nulls"}));
+    }
+    req["incidents"] = json!(labels);
+    let fit = learn(req);
+    assert_eq!(fit["status"], "shadow");
+    let last = &fit["holdout"]["synthetic"][3];
+    assert_eq!(last["tested"], 104);
+    assert_eq!(last["missed"], 8);
+}
+
+#[test]
+fn isolated_unmarked_changes_are_hints_only() {
+    let mut req = steady();
+    for tick in 79..=85 {
+        spike(&mut req, tick, 4);
+    }
+    let fit = learn(req.clone());
+    assert_eq!(fit["status"], "shadow");
+    assert_eq!(fit["tuning"]["unmatched_opens"], 0);
+    assert_eq!(fit["review_hint"]["first"], 79);
+    assert_eq!(fit["review_hint"]["last"], 85);
+    assert_eq!(fit["review_hint"]["ratio"], 4.);
+    assert_eq!(fit["review_hint"]["signal"], "nulls");
+    // The review must not use the holdout to locate an example.
+    spike(&mut req, 118, 250);
+    assert_eq!(learn(req.clone())["review_hint"], fit["review_hint"]);
+    req["incidents"] = json!([{"first":79,"last":85,"signal":"nulls"}]);
+    let reviewed = learn(req);
+    assert!(reviewed.get("review_hint").is_none());
+    assert_eq!(reviewed["tuning"]["matched"], 1);
+
+    let mut boundary = steady();
+    spike(&mut boundary, 104, 4);
+    assert!(learn(boundary).get("review_hint").is_none());
 }

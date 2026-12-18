@@ -197,7 +197,22 @@ Learned a {}-day cycle from {} days. Compared {} policies.",
             sketchy::Signal::Volume => ("Order count changes by", "%"),
             _ => continue,
         };
-        println!("  {change} {:.3}{unit}", 100. * rule.threshold);
+        let limit = 100. * rule.threshold;
+        if rule.phase_scale.is_empty() {
+            println!("  {change} {limit:.3}{unit}");
+        } else {
+            let min = rule
+                .phase_scale
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            let max = rule.phase_scale.iter().copied().fold(0., f64::max);
+            println!(
+                "  {change} {:.3} to {:.3}{unit}, depending on the day",
+                limit * min,
+                limit * max
+            );
+        }
     }
     if policy.open_after == 1 {
         println!("Open an incident on the first breach.");
