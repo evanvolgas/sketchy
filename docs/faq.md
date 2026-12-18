@@ -50,7 +50,7 @@ A successful dbt run covers the tests and data it saw. A successful API response
 
 ## Is this a database plugin? Can it monitor Kafka continuously?
 
-Sketchy runs as a separate process or a Rust library. [Backend support](../README.md#connect-a-pipeline-or-agent) varies. Most warehouses need a separate read-only query runner. The [stream example](../examples/README.md#replay-a-stream) handles partition summaries and watermarks over a finite run. Continuous ingestion, durable offsets and restart recovery belong to your stream processor today.
+Sketchy runs as a separate process or a Rust library. [Backend support](../README.md#connect-a-pipeline-or-agent) varies. Most warehouses need a separate read-only query runner. The [stream example](../examples/README.md#replay-a-stream) handles partition summaries and watermarks over a finite run. A [local watch](learning.md#resume-a-partitioned-stream) can persist unfinished windows and logical offsets across restarts. Your processor still owns broker connections, physical offsets, deadlines and acknowledgements.
 
 ## Where does my data go?
 

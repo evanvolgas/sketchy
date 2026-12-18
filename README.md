@@ -71,10 +71,10 @@ Run `target/release/sketchy mcp` over stdio or `target/release/sketchy serve 707
 | [dbt Core](integrations/dbt/README.md) and [PostgreSQL](integrations/pilot/README.md) | Post-build checks, read-only audit of up to 100,000 draft rows and a [reference publisher](integrations/postgres/README.md) |
 | MySQL and Iceberg via Trino | Generate aggregate SQL and decode results. Tested locally. Bring a query runner. |
 | [Snowflake](integrations/snowflake/README.md) and BigQuery | Offline-tested SQL plans. Snowflake also supports CSV replay. Live cloud validation is pending. |
-| [Streaming](examples/README.md#replay-a-stream) | Merge partition counts, check completeness and replay windows. The Kafka example reads finite ranges. |
+| [Streaming](examples/README.md#replay-a-stream) | Merge partition counts and [resume a local watch](docs/learning.md#resume-a-partitioned-stream) across restarts. The Kafka example reads finite ranges. |
 
 ## Roadmap
 
-Next priorities are a packaged dbt job step, audits tied to immutable warehouse snapshots, and live Snowflake and BigQuery validation. Longer term, we want to measure misses and interruptions on real incidents, persist stream checkpoints and add opt-in delivery with acknowledgements.
+Next priorities are a packaged dbt job step, audits tied to immutable warehouse snapshots, and live Snowflake and BigQuery validation. Longer term, we want to measure misses and interruptions on real incidents, integrate broker acknowledgements and add opt-in delivery with acknowledgements.
 
 For development, run `cargo test --locked --all-targets` and `cargo clippy --locked --all-targets -- -D warnings`.

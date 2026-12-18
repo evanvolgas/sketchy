@@ -335,3 +335,113 @@ fn a_watched_trial_requires_identical_profiles_and_uses_the_incumbent_budget() {
     args["compare_to"] = json!("different");
     assert!(read(args).is_err());
 }
+
+#[test]
+fn stream_commits_partial_windows_offsets_and_decisions_together() {
+    use sketchy::{demo::learning_request, learn::watch, operations::invoke};
+    let db = Temp::path("frames");
+    let fit = invoke("learn", learning_request()).unwrap();
+    watch::init(&db.0, "feed", fit.clone()).unwrap();
+    let frame = |partition, offset, tick, payload: Value| {
+        json!({
+            "partition":partition,"offset":offset,"tick":tick,"payload":payload,
+            "series":fit["policy"]["series"],"layout":fit["policy"]["layout"]
+        })
+    };
+    let ingest = |frames: Value| -> anyhow::Result<Value> {
+        serde_json::from_value::<watch::Frames>(json!({"partitions":2,"frames":frames}))?
+            .ingest(&db.0, "feed")
+    };
+    let partial = frame(
+        0,
+        0,
+        140,
+        json!({"batch":{"bins":[300,150],"nulls":150,"invalid":0}}),
+    );
+    let close = |p, o, t| frame(p, o, t, json!({"watermark":{"rows":600}}));
+    let a = json!([partial, close(0, 1, 140)]);
+    let pending = ingest(a.clone()).unwrap();
+    assert_eq!(pending["through_tick"], 139);
+    assert_eq!(
+        pending["stream"],
+        json!({"next_offsets":[2,0],"next_tick":140,"pending":1})
+    );
+    assert_eq!(ingest(a).unwrap()["inserted"], 0);
+    let mut b = partial.clone();
+    b["partition"] = json!(1);
+    let mut bad = b.clone();
+    bad["payload"]["batch"]["cumulative"] = json!(true);
+    assert!(ingest(json!([bad])).is_err());
+    let gap = frame(0, 3, 141, json!("missing"));
+    assert!(ingest(json!([b, close(1, 1, 140), gap])).is_err());
+    let read = || {
+        serde_json::from_value::<watch::Query>(json!({"name":"feed"}))
+            .unwrap()
+            .read(&db.0)
+    };
+    assert_eq!(read().unwrap()["stream"], pending["stream"]);
+    let tail = json!([
+        b,
+        close(1, 1, 140),
+        frame(1, 2, 141, json!("missing")),
+        frame(0, 2, 141, json!({"watermark":{"rows":0}}))
+    ]);
+    let scored = ingest(tail.clone()).unwrap();
+    assert_eq!(scored["through_tick"], 141);
+    assert_eq!(scored["openings"], 1);
+    assert_eq!(scored["entries"][1]["status"], "incomplete");
+    assert_eq!(scored["entries"][1]["incident"], true);
+    assert_eq!(scored["stream"]["pending"], 0);
+    assert_eq!(ingest(tail).unwrap()["openings"], 0);
+    let before = read().unwrap();
+    assert_eq!(before["entries"], scored["entries"]);
+    assert_eq!(before["stream"]["next_offsets"], json!([3, 3]));
+    assert!(
+        ingest(json!([partial])).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(read().unwrap(), before);
+    assert!(ingest(json!([frame(0, 3, 140, json!("missing"))])).is_err());
+
+    // Reusing a watch name or resending old inputs must not bless a
+    // modified checkpoint, even if there are no new windows to score.
+    rusqlite::Connection::open(&db.0)
+        .unwrap()
+        .execute(
+            "UPDATE watches SET model=json_set(model,'$.state.stream.cursor.next_emit',999)",
+            [],
+        )
+        .unwrap();
+    assert!(read().is_err());
+    assert!(watch::init(&db.0, "feed", fit).is_err());
+    assert!(ingest(json!([partial])).is_err());
+}
+
+#[test]
+fn the_whole_last_stream_batch_is_retryable_beyond_eight_offsets() {
+    use sketchy::{demo::learning_request, learn::watch, operations::invoke};
+    let db = Temp::path("long-frames");
+    let fit = invoke("learn", learning_request()).unwrap();
+    watch::init(&db.0, "feed", fit.clone()).unwrap();
+    let frames = (0..30)
+        .map(|i| {
+            json!({"partition":0,"offset":i,"tick":140+i,
+        "series":fit["policy"]["series"],"layout":fit["policy"]["layout"],"payload":"missing"})
+        })
+        .collect::<Vec<_>>();
+    let send = |partitions, items: &[Value]| {
+        serde_json::from_value::<watch::Frames>(json!({"partitions":partitions,"frames":items}))
+            .unwrap()
+            .ingest(&db.0, "feed")
+    };
+    assert_eq!(send(1, &frames).unwrap()["inserted"], 30);
+    assert_eq!(send(1, &frames).unwrap()["inserted"], 0);
+    assert_eq!(send(1, &frames[29..]).unwrap()["replayed_frames"], 1);
+    let retry = send(1, &frames).unwrap();
+    assert_eq!(retry["replayed_frames"], 30);
+    assert_eq!(retry["accepted_frames"], 0);
+    assert!(send(2, &frames).is_err());
+    assert!(send(1, &frames[..1]).is_err());
+}

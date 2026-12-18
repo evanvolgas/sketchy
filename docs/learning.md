@@ -78,6 +78,29 @@ echo '{"name":"orders.price","first":140,"last":140,
 
 The review uses the original decisions, budget and costs. It never writes labels or retrains. Choose an interval long enough to include the events and the budget span. Store the file privately. It contains the frozen model, a fingerprint per input and per-tick measurements. Disk use grows with history. Use signed 64-bit nonnegative ticks. See [read-only access from MCP and HTTP](api.md#shadow-history).
 
+## Resume a partitioned stream
+
+Use a separate watch for the same orders example. Two partitions each report 600 rows on day 140. A partition sends disjoint counts and then a watermark confirming its final row count. Run each call in a separate process.
+
+```sh
+"$sk" watch init "$db" orders.feed < "$work/fit.json"
+for partition in 0 1; do
+  jq -n --argjson p "$partition" '{
+    series: "orders.price", layout: {column: "price", cuts: [10]},
+    tick: 140, partition: $p
+  } as $base | {partitions: 2, frames: [
+    ($base + {offset: 0, payload: {batch: {bins: [300,150], nulls: 150, invalid: 0}}}),
+    ($base + {offset: 1, payload: {watermark: {rows: 600}}})
+  ]}' | "$sk" watch ingest "$db" orders.feed | jq '{inserted, openings, stream}'
+done
+```
+
+The first call leaves one pending day. The second finalizes it and opens one shadow incident. The transaction saves partial counts, recent frame fingerprints, logical offsets, any decisions and the checkpoint together. Once a watch accepts frames, keep using `ingest` with the same partition count. Use `watch read` to recover `stream.next_offsets` and `stream.next_tick`.
+
+- Use 1–256 partitions. Number envelopes from zero per partition, including control messages. Begin at the first tick after the checkpoint. Use up to 2,048 frames per call. Both incoming batches and finalized windows are limited to 100,000 bins per call. Keep skew under 128 ticks.
+- Send `"payload":"missing"` if a partition cannot certify coverage. An incomplete tick cannot prove recovery. The job must set its own deadline for missing watermarks.
+- Check `accepted_frames` and `replayed_frames`. An exact retry of the last batch that advanced the offsets is safe. Eight recent envelopes per partition are also retained to check overlapping retries. Older replays can fail. Keep the source-side mapping between these logical offsets and broker positions. Acknowledge the source only after a successful commit.
+
 ## Would a refit hide a failure?
 
 A new baseline might treat a recurring error as ordinary. Simulate that by moving 12 low-priced orders into the missing bucket every day of the original history. Then give both fits the same future day with 12 missing prices. An independent check confirmed this was a failure.

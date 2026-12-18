@@ -170,6 +170,7 @@ pub fn describe(input: impl Read, column: &str) -> Result<serde_json::Value> {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Counts {
     pub bins: Vec<u64>,
     pub nulls: u64,

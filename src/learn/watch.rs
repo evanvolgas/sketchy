@@ -9,6 +9,7 @@ use crate::{
     Policy, Window,
     calibration::{Costs, Interval},
     journal::{connect, validate_name},
+    stream::{Aggregator, Cursor, Frame, Payload},
     wap::digest,
 };
 use anyhow::{Context, Result, ensure};
@@ -32,6 +33,40 @@ struct Model {
     reference: Reference,
     budget: Budget,
     costs: Costs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stream: Option<SavedStream>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedStream {
+    cursor: Cursor,
+    last_batch: String,
+}
+
+// Bind the full cursor and fit settings as well as the reference. An old
+// writer that cannot read the envelope must never drop a pending stream.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint {
+    state: Model,
+    checksum: String,
+}
+
+impl Model {
+    fn checksum(&self, name: &str, origin: u64) -> Result<String> {
+        digest(("watch-checkpoint-v1", name, origin, self))
+    }
+    fn encode(&self, name: &str, origin: u64) -> Result<String> {
+        Ok(serde_json::to_string(
+            &json!({"state":self,"checksum":self.checksum(name,origin)?}),
+        )?)
+    }
+
+    fn progress(&self, result: &mut Value) {
+        if let Some(s) = &self.stream {
+            result["stream"] = s.cursor.progress();
+        }
+    }
 }
 
 fn load(db: &Connection, name: &str) -> Result<(u64, Model)> {
@@ -43,7 +78,14 @@ fn load(db: &Connection, name: &str) -> Result<(u64, Model)> {
         )
         .optional()?
         .context("unknown watch")?;
-    Ok((u64::try_from(origin)?, serde_json::from_str(&model)?))
+    let origin = u64::try_from(origin)?;
+    let Checkpoint { state, checksum } = serde_json::from_str(&model)?;
+    ensure!(
+        state.checksum(name, origin)? == checksum,
+        "watch checkpoint changed"
+    );
+    state.reference.restore(&state.policy)?;
+    Ok((origin, state))
 }
 
 pub fn init(path: &Path, name: &str, fit: Value) -> Result<Value> {
@@ -57,6 +99,7 @@ pub fn init(path: &Path, name: &str, fit: Value) -> Result<Value> {
     );
     let period = fit["period"].as_u64().context("missing fitted period")?;
     let model: Model = serde_json::from_value(fit)?;
+    ensure!(model.stream.is_none(), "initialize with a fresh fit");
     ensure!(model.policy.period == period, "inconsistent fitted period");
     super::validate_budget(model.budget.budget_ticks, model.costs)?;
     model.reference.restore(&model.policy)?;
@@ -82,7 +125,7 @@ pub fn init(path: &Path, name: &str, fit: Value) -> Result<Value> {
             name,
             i64::try_from(origin)?,
             id,
-            serde_json::to_string(&model)?
+            model.encode(name, origin)?
         ],
     )?;
     let saved: String = tx.query_row("SELECT fit_id FROM watches WHERE name=?1", [name], |r| {
@@ -102,10 +145,86 @@ pub struct Batch {
     windows: Vec<Window>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frames {
+    partitions: usize,
+    frames: Vec<Frame>,
+}
+
+impl Frames {
+    pub fn ingest(self, path: &Path, name: &str) -> Result<Value> {
+        write(path, name, Input::Frames(self))
+    }
+
+    fn aggregate(self, model: &mut Model) -> Result<(Vec<Window>, usize)> {
+        ensure!(
+            (1..=2048).contains(&self.frames.len())
+                && self
+                    .frames
+                    .iter()
+                    .map(|f| match &f.payload {
+                        Payload::Batch(c) => c.bins.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+                    <= 100_000,
+            "provide 1..2048 frames with at most 100000 input bins"
+        );
+        let id = digest(&self)?;
+        let first = model.reference.through_tick + 1;
+        let previous = model.stream.as_ref().map(|s| s.last_batch.clone());
+        let mut engine = match model.stream.take() {
+            Some(saved) if saved.last_batch == id => {
+                model.stream = Some(saved);
+                return Ok((vec![], 0));
+            }
+            Some(saved) => saved.cursor.resume(&model.policy, self.partitions, first)?,
+            None => Aggregator::start(model.policy.clone(), self.partitions, first)?,
+        };
+        let prior = engine.cursor.accepted();
+        let mut windows = vec![];
+        for (i, frame) in self.frames.into_iter().enumerate() {
+            ensure!(
+                frame.tick <= i64::MAX as u64,
+                "watch requires signed SQLite ticks"
+            );
+            if let Some(window) = engine
+                .accept(frame)
+                .with_context(|| format!("frame {}", i + 1))?
+            {
+                windows.push(window);
+            }
+        }
+        let accepted = usize::try_from(engine.cursor.accepted() - prior)?;
+        model.stream = Some(SavedStream {
+            cursor: engine.cursor,
+            last_batch: if accepted == 0 {
+                previous.context("no previous receipt")?
+            } else {
+                id
+            },
+        });
+        Ok((windows, accepted))
+    }
+}
+
+enum Input {
+    Batch(Batch),
+    Frames(Frames),
+}
+
 impl Batch {
     pub fn append(self, path: &Path, name: &str) -> Result<Value> {
-        validate_name(name)?;
-        let mut windows = self.windows;
+        write(path, name, Input::Batch(self))
+    }
+
+    fn windows(self, model: &Model) -> Result<Vec<Window>> {
+        ensure!(
+            model.stream.is_none(),
+            "this watch receives partition frames"
+        );
+        let windows = self.windows;
         ensure!(
             (1..=2048).contains(&windows.len())
                 && windows
@@ -117,68 +236,87 @@ impl Batch {
             windows.last().unwrap().tick <= i64::MAX as u64,
             "watch requires signed SQLite ticks"
         );
-        ensure!(path.is_file(), "initialize the watch first");
-        let mut db = connect(path, true)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (_, mut model) = load(&tx, name)?;
-        let through = model.reference.through_tick;
-        ensure!(
-            windows.len() * model.policy.layout.width() <= 100_000,
-            "watch exceeds 100000 histogram cells"
-        );
-        // Retry checks and scoring share the same locked cursor. A concurrent
-        // writer cannot slip in between reading and advancing the checkpoint.
-        let seen = windows.partition_point(|w| w.tick <= through);
-        let ids = windows.iter().map(digest).collect::<Result<Vec<_>>>()?;
-        {
-            let mut lookup =
-                tx.prepare("SELECT fingerprint FROM watch_ticks WHERE name=?1 AND tick=?2")?;
-            for (w, id) in windows.iter().zip(&ids).take(seen) {
-                let prev: Option<String> = lookup
-                    .query_row(params![name, i64::try_from(w.tick)?], |r| r.get(0))
-                    .optional()?;
-                ensure!(
-                    prev.as_ref() == Some(id),
-                    "conflicting retry or pre-watch tick {}",
-                    w.tick
-                );
-            }
-        }
-        windows.drain(..seen);
-        let mut entries = Vec::new();
-        let mut openings = 0;
-        if !windows.is_empty() {
-            let scored = Shadow {
-                policy: model.policy.clone(),
-                reference: model.reference,
-                windows,
-                feedback: None,
-            }
-            .score()?;
-            model.reference = scored.next_reference;
-            openings = scored.openings;
-            let mut insert = tx.prepare("INSERT INTO watch_ticks VALUES(?1,?2,?3,?4)")?;
-            for (d, id) in scored.decisions.iter().zip(&ids[seen..]) {
-                let entry = Entry::from(d);
-                insert.execute(params![
-                    name,
-                    i64::try_from(entry.tick)?,
-                    id,
-                    serde_json::to_string(&entry)?
-                ])?;
-                entries.push(entry);
-            }
-            tx.execute(
-                "UPDATE watches SET model=?1 WHERE name=?2",
-                params![serde_json::to_string(&model)?, name],
-            )?;
-        }
-        tx.commit()?;
-        Ok(
-            json!({"name":name,"shadow_only":true,"through_tick":model.reference.through_tick,
-                  "inserted":entries.len(),"replayed":seen,"openings":openings,"entries":entries}),
-        )
+        Ok(windows)
     }
+}
+
+fn write(path: &Path, name: &str, input: Input) -> Result<Value> {
+    validate_name(name)?;
+    ensure!(path.is_file(), "initialize the watch first");
+    let mut db = connect(path, true)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (origin, mut model) = load(&tx, name)?;
+    let (mut windows, accepted, frame_count) = match input {
+        Input::Batch(b) => (b.windows(&model)?, 0, 0),
+        Input::Frames(f) => {
+            let count = f.frames.len();
+            let (w, accepted) = f.aggregate(&mut model)?;
+            (w, accepted, count)
+        }
+    };
+    let through = model.reference.through_tick;
+    ensure!(
+        windows.len() * model.policy.layout.width() <= 100_000,
+        "watch exceeds 100000 histogram cells"
+    );
+    // Retry checks and scoring share the same locked cursor. A concurrent
+    // writer cannot slip in between reading and advancing the checkpoint.
+    let seen = windows.partition_point(|w| w.tick <= through);
+    let ids = windows.iter().map(digest).collect::<Result<Vec<_>>>()?;
+    {
+        let mut lookup =
+            tx.prepare("SELECT fingerprint FROM watch_ticks WHERE name=?1 AND tick=?2")?;
+        for (w, id) in windows.iter().zip(&ids).take(seen) {
+            let prev: Option<String> = lookup
+                .query_row(params![name, i64::try_from(w.tick)?], |r| r.get(0))
+                .optional()?;
+            ensure!(
+                prev.as_ref() == Some(id),
+                "conflicting retry or pre-watch tick {}",
+                w.tick
+            );
+        }
+    }
+    windows.drain(..seen);
+    let mut entries = Vec::new();
+    let mut openings = 0;
+    if !windows.is_empty() {
+        let scored = Shadow {
+            policy: model.policy.clone(),
+            reference: model.reference,
+            windows,
+            feedback: None,
+        }
+        .score()?;
+        model.reference = scored.next_reference;
+        openings = scored.openings;
+        let mut insert = tx.prepare("INSERT INTO watch_ticks VALUES(?1,?2,?3,?4)")?;
+        for (d, id) in scored.decisions.iter().zip(&ids[seen..]) {
+            let entry = Entry::from(d);
+            insert.execute(params![
+                name,
+                i64::try_from(entry.tick)?,
+                id,
+                serde_json::to_string(&entry)?
+            ])?;
+            entries.push(entry);
+        }
+    }
+    if !entries.is_empty() || accepted > 0 {
+        tx.execute(
+            "UPDATE watches SET model=?1 WHERE name=?2",
+            params![model.encode(name, origin)?, name],
+        )?;
+    }
+    tx.commit()?;
+    let mut result = json!({"name":name,"shadow_only":true,"through_tick":model.reference.through_tick,
+                  "inserted":entries.len(),"replayed":seen,"openings":openings,"entries":entries});
+    if frame_count > 0 {
+        result["accepted_frames"] = json!(accepted);
+        result["replayed_frames"] = json!(frame_count - accepted);
+    }
+    model.progress(&mut result);
+    Ok(result)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -201,7 +339,6 @@ impl Query {
         let mut db = connect(path, false)?;
         let tx = db.transaction()?;
         let (origin, model) = load(&tx, &self.name)?;
-        model.reference.restore(&model.policy)?;
         let through = model.reference.through_tick;
         let (first, last) = match (self.first, self.last) {
             (None, None) if self.incidents.is_none() => {
@@ -217,6 +354,7 @@ impl Query {
         );
         let mut result = json!({"name":self.name,"series":model.policy.series,"shadow_only":true,"through_tick":through,
             "origin":origin,"budget":model.budget,"costs":model.costs,"entries":entries});
+        model.progress(&mut result);
         if let Some(incidents) = self.incidents {
             let feedback = Feedback {
                 incidents,
@@ -229,7 +367,6 @@ impl Query {
                 validate_name(&other)?;
                 ensure!(self.name != other, "choose a different candidate watch");
                 let (_, candidate) = load(&tx, &other)?;
-                candidate.reference.restore(&candidate.policy)?;
                 let (alternate, ids) = range(&tx, &other, first, last)?;
                 ensure!(
                     ids == fingerprints,

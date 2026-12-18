@@ -17,6 +17,7 @@ sketchy learn-csv SERIES TICK_COLUMN VALUE_COLUMN FILE.csv [OPTIONS.json]
 sketchy mcp | serve [PORT] | tools [--list | NAME] | call OPERATION < request.json
 sketchy watch init DB NAME < fit.json
 sketchy watch append DB NAME < windows.json
+sketchy watch ingest DB NAME < frames.json
 sketchy watch read DB < query.json
 sketchy journal record DB NAME < observations.json
 sketchy journal read DB < query.json
@@ -292,6 +293,12 @@ async fn main() -> Result<()> {
             name,
             read_json(io::stdin().lock())?,
         )?),
+        #[cfg(feature = "history")]
+        ["watch", "ingest", db, name] => {
+            let batch: sketchy::learn::watch::Frames =
+                serde_json::from_value(read_json(io::stdin().lock())?)?;
+            print_json(batch.ingest(db.as_ref(), name)?)
+        }
         #[cfg(feature = "history")]
         ["watch", "append", db, name] => {
             let batch: sketchy::learn::watch::Batch =
