@@ -35,10 +35,10 @@ This rehearsal simulates two parties with local files. The auditor used a relaxe
 
 ```sh
 work=$(mktemp -d)
-jq '.limits.orphan_payment_keys = 3' "$release" > "$work/draft.json"
+jq '.policy_generation = 10 | .limits.orphan_payment_keys = 3' "$release" > "$work/draft.json"
 "$sk" gate release < "$work/draft.json" > "$work/receipt.json"
 jq --arg pin "$(jq -er .receipt_digest "$work/receipt.json")" \
-  '{base_commit,candidate_commit,manifest,limits,receipt_digest:$pin}' \
+  '{policy_generation:10,base_commit,candidate_commit,manifest,limits,receipt_digest:$pin}' \
   "$release" > "$work/publisher.json"
 
 if "$sk" gate verify "$work/publisher.json" < "$work/draft.json" > "$work/result.json"; then
@@ -51,7 +51,9 @@ jq -e '.audit_verdict == "pass" and .verdict == "hold" and
 
 In production the publisher obtains the current catalog revisions, expected output identities, policy digests and limits independently of the writer. Obtain the original receipt digest from the protected auditor record. A caller controlling both inputs can manufacture agreement. The equivalent `recheck_release` operation accepts `release` and `current` inline for inspection.
 
-Proceed only on a successful verification. A separate publisher still needs to check authorization, freshness, revocation and current state atomically with the catalog change. Replaying these files cannot detect a policy that was revoked and later restored to the same values. The [single-output PostgreSQL example](../integrations/postgres/README.md) enforces policy generations under lock.
+Increment `policy_generation` on every policy change, revocation or restoration. For example, restoring generation 10’s rules at generation 12 requires a new audit. Reusing 10 defeats this protection. Unversioned audits remain readable and cannot pass verification. To avoid accepting rounded integers, verification requires counters in `current` through 9,007,199,254,740,991.
+
+Use `eligible` or the verification gate exit code. An unchanged receipt can be a rejection. Never replace a trusted pin with `replayed_receipt_digest` from a mismatch. A separate publisher must check authorization, freshness, revocation and current state atomically with the catalog change. The [single-output PostgreSQL example](../integrations/postgres/README.md) enforces policy generations under lock.
 
 ## Is the check independent?
 

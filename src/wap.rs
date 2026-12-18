@@ -366,6 +366,10 @@ impl Recheck {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Release {
+    /// Advance for every policy change, including revocation and restoration.
+    /// Required for publisher verification. Unversioned audits remain inspectable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_generation: Option<u64>,
     pub base_commit: String,
     pub candidate_commit: String,
     /// Required output aliases mapped to the exact independently expected revisions.
@@ -377,6 +381,8 @@ pub struct Release {
 }
 #[derive(Serialize)]
 pub(crate) struct ReleaseReceipt<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_generation: Option<u64>,
     base_commit: &'a str,
     candidate_commit: &'a str,
     pub release_id: String,
@@ -465,6 +471,7 @@ impl Release {
         };
         let release_id = digest(("sketchy-release-v1", self, verdict))?;
         Ok(ReleaseReceipt {
+            policy_generation: self.policy_generation,
             base_commit: &self.base_commit,
             candidate_commit: &self.candidate_commit,
             release_id,
@@ -481,6 +488,8 @@ impl Release {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseExpectation {
+    /// Publisher's current policy generation, never reused.
+    pub policy_generation: u64,
     pub base_commit: String,
     pub candidate_commit: String,
     pub manifest: BTreeMap<String, Identity>,
@@ -500,8 +509,26 @@ impl RecheckRelease {
         let receipt = self.release.evaluate()?;
         let pin = receipt.fingerprint()?;
         let expected = &self.current;
+        // A binary64 client can collapse adjacent large integer generations
+        // into one before the server even sees the publisher's current value.
+        const MAX: u64 = (1u64 << 53) - 1;
+        ensure!(
+            expected.policy_generation <= MAX
+                && expected.limits.values().all(|&n| n <= MAX)
+                && expected
+                    .manifest
+                    .values()
+                    .all(|i| i.revision.base_generation <= MAX
+                        && i.expected_rows <= MAX
+                        && i.tick <= MAX),
+            "publisher counters must be exact JSON integers through 9007199254740991"
+        );
         let mut holds = Vec::new();
         for (matches, reason) in [
+            (
+                self.release.policy_generation == Some(expected.policy_generation),
+                "policy generation missing or changed",
+            ),
             (
                 self.release.base_commit == expected.base_commit,
                 "base commit changed",
@@ -539,13 +566,13 @@ impl RecheckRelease {
             holds.push("incomplete audit, inspect the retained receipt");
         }
         let violations = if verdict == "reject" {
-            vec!["rejected audit, inspect the retained receipt"]
+            vec!["replay rejected, compare this draft with the retained receipt"]
         } else {
             Vec::new()
         };
         Ok(serde_json::json!({
             "verdict":verdict, "audit_verdict":receipt.verdict,
-            "receipt_digest":pin, "unchanged":unchanged,
+            "replayed_receipt_digest":pin, "retained_receipt_matches":pin == expected.receipt_digest, "unchanged":unchanged,
             "eligible":verdict=="pass", "atomic_check_still_required":true,
             "holds":holds, "violations":violations,
         }))

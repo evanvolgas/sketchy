@@ -159,7 +159,7 @@ impl Brief {
             verdict: receipt.verdict,
             receipt_digest: receipt.fingerprint()?,
             release_id: receipt.release_id,
-            identity: json!({"base_commit":base.text,"candidate_commit":candidate.text,
+            identity: json!({"policy_generation":release.policy_generation,"base_commit":base.text,"candidate_commit":candidate.text,
                 "truncated":base.truncated || candidate.truncated}),
             cross,
             outputs,

@@ -203,10 +203,11 @@ fn tiny_breaches_keep_the_measurement_and_threshold_distinct() {
 fn passing_replay_needs_the_publishers_manifest_rules_and_retained_decision() {
     let mut r: Value = serde_json::from_str(include_str!("../examples/wap/release.json")).unwrap();
     r["checks"]["orphan_payment_keys"] = json!(0);
+    r["policy_generation"] = json!(10);
     let digest = |release: &Value| {
         invoke("audit_release", release.clone()).unwrap()["receipt_digest"].clone()
     };
-    let current = json!({"base_commit":r["base_commit"],"candidate_commit":r["candidate_commit"],
+    let current = json!({"policy_generation":10,"base_commit":r["base_commit"],"candidate_commit":r["candidate_commit"],
         "manifest":r["manifest"],"limits":r["limits"],"receipt_digest":digest(&r)});
     let verify = |release: &Value, current: &Value| {
         invoke(
@@ -218,6 +219,20 @@ fn passing_replay_needs_the_publishers_manifest_rules_and_retained_decision() {
     let ok = verify(&r, &current);
     assert_eq!(ok["eligible"], true);
     assert_eq!(ok["atomic_check_still_required"], true);
+    let mut restored = current.clone();
+    restored["policy_generation"] = json!(12);
+    assert_eq!(verify(&r, &restored)["eligible"], false);
+    let mut fresh = r.clone();
+    fresh["policy_generation"] = json!(12);
+    assert_eq!(verify(&fresh, &restored)["retained_receipt_matches"], false);
+    restored["receipt_digest"] = digest(&fresh);
+    assert_eq!(verify(&fresh, &restored)["eligible"], true);
+    fresh.as_object_mut().unwrap().remove("policy_generation");
+    restored["receipt_digest"] = digest(&fresh);
+    assert_eq!(verify(&fresh, &restored)["eligible"], false);
+    let mut uncertain = current.clone();
+    uncertain["manifest"]["orders"]["base_generation"] = json!(1u64 << 53);
+    assert!(invoke("recheck_release", json!({"release":r,"current":uncertain})).is_err());
     for (path, value) in [
         ("/base_commit", json!("advanced")),
         ("/candidate_commit", json!("superseded")),
