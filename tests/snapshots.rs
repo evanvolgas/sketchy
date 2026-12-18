@@ -149,3 +149,27 @@ fn optional_independent_digest_catches_a_shared_source_error() {
     v["expected"] = json!(["shop", "42", "balances", ["account"], ["cents"], 2, CONTENT]);
     assert!(invoke("check_snapshots", v).is_err());
 }
+
+#[test]
+fn local_diff_joins_by_key_validates_tails_and_names_only_fields() {
+    use sketchy::snapshots::diff;
+    let a = export("a", "42", POST);
+    let b = export("b", "42", "[\"bob\",null]\n[\"c\",\"90\"]");
+    let d = diff(a.as_bytes(), b.as_bytes()).unwrap();
+    assert_eq!(
+        d["source_receipt_digest"],
+        valid()["source"]["receipt_digest"]
+    );
+    assert_eq!(d["missing_keys"], 1);
+    assert_eq!(d["extra_keys"], 1);
+    assert_eq!(d["changed_rows"], 1);
+    assert_eq!(d["changed_fields"], json!({"cents":1}));
+    assert_eq!(
+        d["first_difference"],
+        json!({"source_line":2,"copy_line":null})
+    );
+    assert!(!d.to_string().contains("alice"));
+    for bad in [format!("{b}\n\n"), export("b", "41", PRE), a.clone()] {
+        assert!(diff(a.as_bytes(), bad.as_bytes()).is_err());
+    }
+}

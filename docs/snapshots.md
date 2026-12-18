@@ -47,6 +47,19 @@ jq -n --slurpfile expected "$work/expected.json" --slurpfile source "$work/sourc
 
 Expect a rejection naming both copies. The same request works over HTTP or MCP. For a job use `sketchy gate snapshots < "$work/check.json"`. It exits nonzero here. Stop on any error or nonzero exit. The command cannot publish or restore data.
 
+## Find the discrepancy locally
+
+Keep the original exports on a trusted machine. The diagnostic joins rows by key and checks both files through the end. Compare its two receipt digests to the receipts used in your decision.
+
+```sh
+"$sk" snapshot diff "$work/source.jsonl" "$work/replica.jsonl" |
+  jq '{missing_keys,extra_keys,changed_rows,changed_fields,first_difference}'
+```
+
+Both accounts exist in both files. Expect two changed rows, both in `cents`. The first difference is on line 2 of each file. For a missing or extra key, the side without a row has a null line number. Counts by field cover only shared keys. The report omits key values and cell contents. Field names and line numbers may still be sensitive.
+
+The local diff exits zero when the comparison completes, including when it finds differences. Use `gate snapshots` for a decision.
+
 ## What if all three are wrong?
 
 Suppose the payment ledger proves the transfer happened but the source still says 100 and 100. Here we simulate that fault. The three exports agree. The first call passes. For the second call, a job owner has independently calculated the digest for 90 and 110 from the payment ledger.

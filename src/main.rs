@@ -27,6 +27,7 @@ sketchy pg-policy JOB.json [POLICY.json]
 sketchy pg-audit JOB.json [POLICY.json TARGET_DIR EXIT_CODE]
 sketchy dbt-check POLICY.json TARGET_DIR EXIT_CODE
 sketchy snapshot < ordered.jsonl
+sketchy snapshot diff SOURCE.jsonl COPY.jsonl
 sketchy gate snapshots < receipts.json
 sketchy gate [release] < audit.json
 sketchy gate recheck PUBLISHER.json < audit.json
@@ -42,7 +43,7 @@ fn help(command: Option<&str>) {
             "Use one numeric array per line. Supply the same options as embedding_fit or embedding_profile without vectors. Use trusted reference rows for fitting. Protect summaries, especially for small groups."
         }
         Some("snapshot") => {
-            "Read one JSON Lines header with id, lineage, position, dataset, keys, fields, rows and complete. Then supply arrays of strings or nulls with non-null keys first, strictly ordered by UTF-8 key tuple. Use gate snapshots to compare receipts."
+            "Read one JSON Lines header with id, lineage, position, dataset, keys, fields, rows and complete. Then supply arrays of strings or nulls with non-null keys first, strictly ordered by UTF-8 key tuple. Use gate snapshots to compare receipts. Use snapshot diff for local diagnostics. A completed diff exits zero even when rows differ."
         }
         Some("learn-csv") => {
             "Use a numeric CSV sorted by consecutive integer ticks. Supply at least 48 complete windows. Shadow only. Check status and blockers before using a result."
@@ -323,6 +324,10 @@ async fn main() -> Result<()> {
             print_json(sketchy::brief::Brief::new(&release)?.read(query)?)
         }
         ["snapshot"] => print_json(sketchy::snapshots::collect(io::stdin().lock())?),
+        ["snapshot", "diff", source, copy] => print_json(sketchy::snapshots::diff(
+            io::BufReader::new(File::open(source)?),
+            io::BufReader::new(File::open(copy)?),
+        )?),
         ["gate", "snapshots"] => decision(invoke("check_snapshots")?),
         ["gate"] => decision(invoke("audit")?),
         ["gate", "release"] => decision(invoke("audit_release")?),

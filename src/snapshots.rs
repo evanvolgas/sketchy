@@ -153,34 +153,59 @@ fn cell(hash: &mut Sha256, s: Option<&str>) {
     }
 }
 
-/// Read a JSON Lines header and its sorted projection. Keep only one row,
-/// the previous key and the digest state. Never emit an incomplete receipt.
-pub fn collect(mut input: impl BufRead) -> Result<Receipt> {
-    let mut buf = Vec::new();
-    ensure!(line(&mut input, &mut buf)?, "missing snapshot header");
-    ensure!(
-        buf.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{'),
-        "expected snapshot header object"
-    );
-    let snapshot: Header =
-        serde_json::from_slice(&buf).map_err(|_| anyhow::anyhow!("invalid snapshot header"))?;
-    snapshot.validate()?;
-    let mut hash = Sha256::new().chain_update(b"snapshot-content-v1\0");
-    for columns in [&snapshot.keys, &snapshot.fields] {
-        hash.update((columns.len() as u64).to_be_bytes());
-        for name in columns {
-            cell(&mut hash, Some(name));
+struct Export<R> {
+    input: R,
+    header: Header,
+    buffer: Vec<u8>,
+    row: Vec<Option<String>>,
+    seen: u64,
+    hash: Sha256,
+}
+
+impl<R: BufRead> Export<R> {
+    fn open(mut input: R) -> Result<Self> {
+        let mut buffer = Vec::new();
+        ensure!(line(&mut input, &mut buffer)?, "missing snapshot header");
+        ensure!(
+            buffer.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{'),
+            "expected snapshot header object"
+        );
+        let header: Header = serde_json::from_slice(&buffer)
+            .map_err(|_| anyhow::anyhow!("invalid snapshot header"))?;
+        header.validate()?;
+        let mut hash = Sha256::new().chain_update(b"snapshot-content-v1\0");
+        for columns in [&header.keys, &header.fields] {
+            hash.update((columns.len() as u64).to_be_bytes());
+            for name in columns {
+                cell(&mut hash, Some(name));
+            }
         }
+        hash.update(header.rows.to_be_bytes());
+        Ok(Self {
+            input,
+            header,
+            buffer,
+            row: Vec::new(),
+            seen: 0,
+            hash,
+        })
     }
-    hash.update(snapshot.rows.to_be_bytes());
-    let mut previous = Vec::new();
-    let k = snapshot.keys.len();
-    for i in 1..=snapshot.rows {
-        ensure!(line(&mut input, &mut buf)?, "missing snapshot row {i}");
-        let mut row: Vec<Option<String>> = serde_json::from_slice(&buf)
+
+    fn advance(&mut self) -> Result<()> {
+        if self.seen == self.header.rows {
+            self.row.clear();
+            return Ok(());
+        }
+        let i = self.seen + 1;
+        let k = self.header.keys.len();
+        ensure!(
+            line(&mut self.input, &mut self.buffer)?,
+            "missing snapshot row {i}"
+        );
+        let row: Vec<Option<String>> = serde_json::from_slice(&self.buffer)
             .map_err(|_| anyhow::anyhow!("expected strings or null at snapshot row {i}"))?;
         ensure!(
-            row.len() == k + snapshot.fields.len(),
+            row.len() == k + self.header.fields.len(),
             "wrong width at snapshot row {i}"
         );
         ensure!(
@@ -188,23 +213,114 @@ pub fn collect(mut input: impl BufRead) -> Result<Receipt> {
             "null key at snapshot row {i}"
         );
         ensure!(
-            row[..k] > previous[..],
+            self.row.is_empty() || row[..k] > self.row[..k],
             "duplicate or unordered key at snapshot row {i}"
         );
         for value in &row {
-            cell(&mut hash, value.as_deref());
+            cell(&mut self.hash, value.as_deref());
         }
-        row.truncate(k);
-        previous = row;
+        self.row = row;
+        self.seen = i;
+        Ok(())
     }
-    ensure!(!line(&mut input, &mut buf)?, "more rows than declared");
-    let content_digest = hex(&hash.finalize())?;
-    let receipt_digest = snapshot.seal(&content_digest)?;
-    Ok(Receipt {
-        snapshot,
-        content_digest,
-        receipt_digest,
-    })
+
+    fn finish(mut self) -> Result<Receipt> {
+        ensure!(self.seen == self.header.rows, "snapshot not fully read");
+        ensure!(
+            !line(&mut self.input, &mut self.buffer)?,
+            "more rows than declared"
+        );
+        let content_digest = hex(&self.hash.finalize())?;
+        let receipt_digest = self.header.seal(&content_digest)?;
+        Ok(Receipt {
+            snapshot: self.header,
+            content_digest,
+            receipt_digest,
+        })
+    }
+}
+
+/// Stream a sorted projection. A truncated or malformed export cannot yield a receipt.
+pub fn collect(input: impl BufRead) -> Result<Receipt> {
+    let mut export = Export::open(input)?;
+    while export.seen < export.header.rows {
+        export.advance()?;
+    }
+    export.finish()
+}
+
+/// Merge two sorted exports locally. Return file positions and field counts
+/// without revealing the key or any payload. Always validate both tails.
+pub fn diff(source: impl BufRead, copy: impl BufRead) -> Result<Value> {
+    use anyhow::Context;
+    use std::{
+        cmp::Ordering::{Equal, Greater, Less},
+        collections::BTreeMap,
+    };
+    let mut a = Export::open(source).context("source")?;
+    let mut b = Export::open(copy).context("copy")?;
+    let (x, y) = (&a.header, &b.header);
+    ensure!(x.id != y.id, "expected distinct artifact IDs");
+    ensure!(
+        x.lineage == y.lineage && x.position == y.position,
+        "lineage or position differs"
+    );
+    ensure!(
+        x.dataset == y.dataset && x.keys == y.keys && x.fields == y.fields,
+        "dataset or projection differs"
+    );
+    let k = x.keys.len();
+    let (mut missing, mut extra, mut changed) = (0u64, 0u64, 0u64);
+    let mut counts = vec![0u64; x.fields.len()];
+    let mut first = None;
+    a.advance().context("source")?;
+    b.advance().context("copy")?;
+    while !a.row.is_empty() || !b.row.is_empty() {
+        let order = if a.row.is_empty() {
+            Greater
+        } else if b.row.is_empty() {
+            Less
+        } else {
+            a.row[..k].cmp(&b.row[..k])
+        };
+        match order {
+            Less => missing += 1,
+            Greater => extra += 1,
+            Equal if a.row[k..] != b.row[k..] => {
+                changed += 1;
+                for (i, n) in counts.iter_mut().enumerate() {
+                    if a.row[k + i] != b.row[k + i] {
+                        *n += 1;
+                    }
+                }
+            }
+            Equal => {}
+        }
+        if first.is_none() && missing + extra + changed > 0 {
+            first = Some(json!({"source_line":(order!=Greater).then_some(a.seen+1),
+                              "copy_line":(order!=Less).then_some(b.seen+1)}));
+        }
+        if order != Greater {
+            a.advance().context("source")?;
+        }
+        if order != Less {
+            b.advance().context("copy")?;
+        }
+    }
+    let a = a.finish().context("source")?;
+    let b = b.finish().context("copy")?;
+    let fields: BTreeMap<_, _> = a
+        .snapshot
+        .fields
+        .iter()
+        .zip(counts)
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    Ok(
+        json!({"missing_keys":missing,"extra_keys":extra,"changed_rows":changed,
+              "changed_fields":fields,"first_difference":first,
+              "source_receipt_digest":a.receipt_digest,"copy_receipt_digest":b.receipt_digest}),
+    )
 }
 
 impl Expected {
