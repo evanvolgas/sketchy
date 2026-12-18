@@ -21,6 +21,7 @@ pub mod mix;
 mod monitor;
 mod observation;
 pub mod operations;
+pub mod panel;
 #[cfg(feature = "postgres")]
 pub mod pg;
 pub mod relationships;

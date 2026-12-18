@@ -125,6 +125,8 @@ operations! {
         "Recompute a WAP audit against current publisher identity. Advisory eligibility only. The trusted publisher must enforce the conditions atomically.",
     "mix": crate::mix::Mix =>
         "Decompose a rate change into shifts within groups, changes in group shares and unresolved contributions. Use mutually exclusive groups and complete totals.",
+    "drift_panel": crate::panel::DriftPanel =>
+        "Check aligned anomaly scores against matching clean history. One advisory review for an isolated spike or a broader change. Inspect support before interpreting a quiet result.",
     "embedding_fit": crate::embedding::EmbeddingFit =>
         "Fit a fixed projection layout and reference summary on trusted embeddings. Sensitive input. Prefer local JSONL for large or private data.",
     "embedding_profile": crate::embedding::EmbeddingProfile =>
