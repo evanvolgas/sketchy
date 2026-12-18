@@ -13,6 +13,8 @@ Try sketchy demo for an offline example. Use sketchy tools --list for MCP operat
 
 sketchy demo [--json]
 sketchy demo learn [--request | --json]
+sketchy embedding-fit OPTIONS.json FILE.jsonl
+sketchy embedding-profile OPTIONS.json < vectors.jsonl
 sketchy learn-csv SERIES TICK_COLUMN VALUE_COLUMN FILE.csv [OPTIONS.json]
 sketchy mcp | serve [PORT] | tools [--list | NAME] | call OPERATION < request.json
 sketchy watch init DB NAME < fit.json
@@ -31,6 +33,9 @@ sketchy replay POLICY < windows.jsonl | stream POLICY PARTITIONS [EXPECTED_TICKS
 fn help(command: Option<&str>) {
     println!("{USAGE}");
     let detail = match command {
+        Some("embedding-fit") | Some("embedding-profile") => {
+            "Use one numeric array per line. Supply the same options as embedding_fit or embedding_profile without vectors. Use trusted reference rows for fitting. Protect summaries, especially for small groups."
+        }
         Some("learn-csv") => {
             "Use a numeric CSV sorted by consecutive integer ticks. Supply at least 48 complete windows. Shadow only. Check status and blockers before using a result."
         }
@@ -348,6 +353,14 @@ async fn main() -> Result<()> {
             let review = sketchy::dbt::load(policy.as_ref(), target.as_ref(), code.parse()?)?;
             decision(serde_json::to_value(review.run()?)?)
         }
+        ["embedding-fit", options, file] => print_json(sketchy::embedding::fit_jsonl(
+            io::BufReader::new(File::open(file)?),
+            json_file(options)?,
+        )?),
+        ["embedding-profile", options] => print_json(sketchy::embedding::profile_jsonl(
+            io::stdin().lock(),
+            json_file(options)?,
+        )?),
         ["learn-csv", series, tick, column, file, options @ ..] if options.len() <= 1 => {
             let options = options
                 .first()

@@ -125,6 +125,12 @@ operations! {
         "Recompute a WAP audit against current publisher identity. Advisory eligibility only. The trusted publisher must enforce the conditions atomically.",
     "mix": crate::mix::Mix =>
         "Decompose a rate change into shifts within groups, changes in group shares and unresolved contributions. Use mutually exclusive groups and complete totals.",
+    "embedding_fit": crate::embedding::EmbeddingFit =>
+        "Fit a fixed projection layout and reference summary on trusted embeddings. Sensitive input. Prefer local JSONL for large or private data.",
+    "embedding_profile": crate::embedding::EmbeddingProfile =>
+        "Summarize embedding vectors on a frozen layout or combine disjoint, identified shards. Small summaries may reveal sensitive information.",
+    "embedding_compare": crate::embedding::EmbeddingCompare =>
+        "Compare embedding summaries on one frozen layout. Inspect zero vectors, magnitudes, concentration and projected direction changes. Advisory only.",
     "relationships": crate::relationships::Relationships =>
         "Discover exact arithmetic, ordering, null and category relationships in trusted rows. Validate on later history and show draft exceptions. Advisory only.",
     "joint": crate::joint::Joint =>

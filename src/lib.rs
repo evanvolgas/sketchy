@@ -10,6 +10,7 @@ pub mod attention;
 pub mod calibration;
 pub mod dbt;
 pub mod demo;
+pub mod embedding;
 pub mod gradual;
 mod investigation;
 pub mod joint;
