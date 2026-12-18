@@ -173,3 +173,40 @@ fn local_diff_joins_by_key_validates_tails_and_names_only_fields() {
         assert!(diff(a.as_bytes(), bad.as_bytes()).is_err());
     }
 }
+
+#[test]
+fn publisher_file_controls_required_fields_and_pin() {
+    let mut copies = valid();
+    let mut expected = copies.as_object_mut().unwrap().remove("expected").unwrap();
+    let path = std::env::temp_dir().join(format!("sketchy-expected-{}.json", std::process::id()));
+    let args = ["gate", "snapshots", path.to_str().unwrap()];
+    let mut f = std::fs::File::create_new(&path).unwrap();
+    f.write_all(expected.to_string().as_bytes()).unwrap();
+    drop(f);
+    let out = run(&args, &copies.to_string());
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        check(&valid())
+    );
+    expected["fields"] = json!(["cents", "region"]);
+    std::fs::write(&path, expected.to_string()).unwrap();
+    let out = run(&args, &copies.to_string());
+    assert!(!out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["verdict"],
+        "hold"
+    );
+    let out = run(&args, &valid().to_string());
+    assert!(!out.status.success() && out.stdout.is_empty());
+    expected["fields"] = json!(["cents"]);
+    expected["source_content_digest"] = receipt("ledger", "42", PRE)["content_digest"].clone();
+    std::fs::write(&path, expected.to_string()).unwrap();
+    let out = run(&args, &copies.to_string());
+    assert!(!out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["verdict"],
+        "reject"
+    );
+    std::fs::remove_file(&path).unwrap();
+}

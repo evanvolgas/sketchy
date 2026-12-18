@@ -28,7 +28,8 @@ sketchy pg-audit JOB.json [POLICY.json TARGET_DIR EXIT_CODE]
 sketchy dbt-check POLICY.json TARGET_DIR EXIT_CODE
 sketchy snapshot < ordered.jsonl
 sketchy snapshot diff SOURCE.jsonl COPY.jsonl
-sketchy gate snapshots < receipts.json
+sketchy gate snapshots EXPECTED.json < copies.json
+sketchy gate snapshots < check.json
 sketchy gate [release] < audit.json
 sketchy gate recheck PUBLISHER.json < audit.json
 sketchy gate verify PUBLISHER.json < release.json
@@ -43,7 +44,7 @@ fn help(command: Option<&str>) {
             "Use one numeric array per line. Supply the same options as embedding_fit or embedding_profile without vectors. Use trusted reference rows for fitting. Protect summaries, especially for small groups."
         }
         Some("snapshot") => {
-            "Read one JSON Lines header with id, lineage, position, dataset, keys, fields, rows and complete. Then supply arrays of strings or nulls with non-null keys first, strictly ordered by UTF-8 key tuple. Use gate snapshots to compare receipts. Use snapshot diff for local diagnostics. A completed diff exits zero even when rows differ."
+            "Read one JSON Lines header with id, lineage, position, dataset, keys, fields, rows and complete. Then supply arrays of strings or nulls with non-null keys first, strictly ordered by UTF-8 key tuple. Use gate snapshots EXPECTED.json with only source, replica and restore receipts on stdin. Use snapshot diff for local diagnostics. A completed diff exits zero even when rows differ."
         }
         Some("learn-csv") => {
             "Use a numeric CSV sorted by consecutive integer ticks. Supply at least 48 complete windows. Shadow only. Check status and blockers before using a result."
@@ -290,6 +291,10 @@ async fn main() -> Result<()> {
     }
 
     match args.as_slice() {
+        ["gate", "snapshots", "--help" | "-h"] | ["snapshot", "diff", "--help" | "-h"] => {
+            help(Some("snapshot"));
+            Ok(())
+        }
         ["--version" | "-V"] => {
             println!("sketchy {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -333,6 +338,19 @@ async fn main() -> Result<()> {
             io::BufReader::new(File::open(source)?),
             io::BufReader::new(File::open(copy)?),
         )?),
+        ["gate", "snapshots", path] => {
+            let expected = read_json(File::open(path)?)?;
+            let mut copies = read_json(io::stdin().lock())?;
+            let fields = copies
+                .as_object_mut()
+                .context("expected a snapshot receipt object")?;
+            ensure!(
+                !fields.contains_key("expected"),
+                "supply expected only from the publisher file"
+            );
+            fields.insert("expected".into(), expected);
+            decision(operations::invoke("check_snapshots", copies)?)
+        }
         ["gate", "snapshots"] => decision(invoke("check_snapshots")?),
         ["gate"] => decision(invoke("audit")?),
         ["gate", "release"] => decision(invoke("audit_release")?),

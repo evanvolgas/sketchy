@@ -45,7 +45,25 @@ jq -n --slurpfile expected "$work/expected.json" --slurpfile source "$work/sourc
 "$sk" call check_snapshots < "$work/check.json" | jq '{verdict,holds,violations}'
 ```
 
-Expect a rejection naming both copies. The same request works over HTTP or MCP. For a job use `sketchy gate snapshots < "$work/check.json"`. It exits nonzero here. Stop on any error or nonzero exit. The command cannot publish or restore data.
+Expect a rejection naming both copies. The same request works over HTTP or MCP. The self-contained `sketchy gate snapshots < "$work/check.json"` exits nonzero here. Stop on any error or nonzero exit. The command cannot publish or restore data.
+
+## Keep the required columns under publisher control
+
+Suppose a new consumer needs `region`. An old export can still match every balance while silently omitting the new field. Install a separate expectation file in the trusted publishing job. The job owner controls the executable, command, file path and contents. The producer supplies only the three receipts.
+
+```sh
+jq 'del(.expected)' "$work/check.json" > "$work/copies.json"
+jq '.fields += ["region"]' "$work/expected.json" > "$work/required.json"
+if "$sk" gate snapshots "$work/required.json" < "$work/copies.json" > "$work/result.json"; then
+  echo "Unexpected pass" >&2
+  exit 1
+fi
+jq -e 'select(.verdict == "hold") | {verdict,holds}' "$work/result.json"
+```
+
+Expect a hold. All three receipts omit a required field. Even the apparent balance mismatch needs comparable evidence under the new contract. Collect all three projections again with `region`.
+
+In a real pipeline, continue only on exit zero. The two-input command refuses an inline `expected`, even if it agrees with the file. Protect the expectation file against edits by the producer. A caller who can change both sides can still manufacture agreement. The single-input CLI, HTTP and MCP forms evaluate whatever contract the caller supplies.
 
 ## Find the discrepancy locally
 
