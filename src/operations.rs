@@ -123,6 +123,8 @@ operations! {
         "Recompute a WAP audit against current publisher identity. Advisory eligibility only. The trusted publisher must enforce the conditions atomically.",
     "mix": crate::mix::Mix =>
         "Decompose a rate change into shifts within groups, changes in group shares and unresolved contributions. Use mutually exclusive groups and complete totals.",
+    "relationships": crate::relationships::Relationships =>
+        "Discover exact arithmetic, ordering, null and category relationships in trusted rows. Validate on later history and show draft exceptions. Advisory only.",
     "joint": crate::joint::Joint =>
         "Compare aligned two-field count tables for changes in association, even when each field's distribution is unchanged. Descriptive evidence only.",
     "gradual": crate::gradual::Gradual =>

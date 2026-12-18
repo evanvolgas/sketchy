@@ -1,0 +1,107 @@
+use serde_json::{Value, json};
+use sketchy::operations::invoke;
+fn discover(history: Vec<Value>, current: Vec<Value>) -> Value {
+    invoke(
+        "relationships",
+        json!({"history":history,"current":current}),
+    )
+    .unwrap()
+}
+fn check<'a>(r: &'a Value, kind: &str, columns: &[&str]) -> &'a Value {
+    r["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == kind && s["columns"] == json!(columns))
+        .unwrap()
+}
+
+#[test]
+fn swaps_with_unchanged_marginals_and_never_seen_keys() {
+    let history = (0..80)
+        .map(|i| {
+            if i % 2 == 0 {
+                json!({"country":"a-private","currency":"USD"})
+            } else {
+                json!({"country":"b-private","currency":"GBP"})
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut future = history[..2].to_vec();
+    future[0]["currency"] = json!("GBP");
+    future[1]["currency"] = json!("USD");
+    future.push(json!({"country":"other","currency":"USD"}));
+    let result = discover(history.clone(), future);
+    assert_eq!(result["status"], "review");
+    assert_eq!(result["advisory_only"], true);
+    let mapping = check(&result, "mapping", &["country", "currency"]);
+    assert_eq!(mapping["first_violations"], json!([0, 1]));
+    assert_eq!(mapping["unsupported"], 1);
+    assert!(!result.to_string().contains("a-private"));
+    let unknown = discover(history, vec![json!({"country":"new","currency":"new"})]);
+    assert_eq!(unknown["status"], "inconclusive");
+    assert_eq!(unknown["incomplete"], 2);
+}
+
+#[test]
+fn the_second_slice_can_only_remove_rules() {
+    let mut history=(0..80).map(|i|json!({"id":format!("id-{i}"), "buyer":format!("b-{}",i%2),"item":format!("p-{}",i%2)})).collect::<Vec<_>>();
+    let current = history[..2].to_vec();
+    let result = discover(history.clone(), current.clone());
+    assert_eq!(result["validated"], 2); // A unique ID is never proof of a mapping.
+    assert_eq!(result["status"], "no_exceptions");
+    history[50]["buyer"] = json!("b-1");
+    let veto = discover(history, current);
+    assert_eq!(veto["proposed"], result["proposed"]);
+    assert_eq!(veto["validated"], 0);
+    assert_eq!(veto["status"], "inconclusive");
+}
+
+#[test]
+fn arithmetic_is_exact_and_missing_rows_get_no_credit() {
+    let history = (1..=76)
+        .map(|i| json!({"price":3+i%4,"qty":i,"amount":(3+i%4)*i,"plus":3+i%4+i,"next":i+1}))
+        .collect::<Vec<_>>();
+    let mut future = history[..9].to_vec();
+    future[0]["qty"] = json!(i64::MIN);
+    future[0]["price"] = json!(-1);
+    future[0]["amount"] = json!(i64::MIN);
+    future[1]["next"] = json!(0);
+    future[1]["amount"] = Value::Null;
+    for w in &mut future {
+        w["plus"] = json!(0);
+    }
+    let result = discover(history, future);
+    let product = check(&result, "product", &["price", "qty", "amount"]);
+    assert_eq!(product["violations"], 1);
+    assert_eq!(product["unsupported"], 1);
+    assert_eq!(
+        check(&result, "sum", &["price", "qty", "plus"])["first_violations"],
+        json!([0, 1, 2, 3, 4])
+    );
+    assert_eq!(
+        check(&result, "less_or_equal", &["qty", "next"])["first_violations"],
+        json!([1])
+    );
+}
+
+#[test]
+fn paired_missingness_requires_both_present_and_missing_examples() {
+    let history=(0..64).map(|i|json!({"contact":(i%3>0).then_some("given"),"extension":(i%3>0).then_some(i),"x":null})).collect::<Vec<_>>();
+    let r = discover(
+        history.clone(),
+        vec![json!({"contact":"given","extension":null,"x":null})],
+    );
+    assert_eq!(r["validated"], 1);
+    assert_eq!(
+        check(&r, "same_nulls", &["contact", "extension"])["violations"],
+        1
+    );
+    for bad in [
+        json!({"extension":null,"x":null}),
+        json!({"contact":"given","extension":"four","x":null}),
+        json!({"contact":"given","extension":9.5,"x":null}),
+    ] {
+        assert!(invoke("relationships", json!({"history":history,"current":[bad]})).is_err());
+    }
+}

@@ -21,6 +21,7 @@ mod observation;
 pub mod operations;
 #[cfg(feature = "postgres")]
 pub mod pg;
+pub mod relationships;
 pub mod server;
 pub mod shape;
 pub mod sql;
