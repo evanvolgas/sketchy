@@ -255,6 +255,8 @@ Values are rounded for display. With this history and order count the third miss
 
 For your own files, change the series and column names, and supply exactly **one complete period** to `profile`. It assigns every record to the tick you give it. Verify the count against the source before scoring. Keep the returned checkpoint only for the version you actually observed.
 
+**CSV format.** Use comma-separated UTF-8 with one header. A leading UTF-8 byte-order marker is accepted. Quote fields that contain a comma, quote or line break. Double a quote inside a quoted field. Blank lines are skipped. For a one-column record with a missing value, write `""`. A malformed quote anywhere in the file stops the operation, including in a notes column. This catches one way rows can disappear. A cleanly truncated file can still parse, so verify each delivery against an independent row count.
+
 ## How the choice works
 
 1. **Find a cycle.** Sketchy tests periods up to 168 ticks with at least six cycles in the first half. A repeating pattern must halve prediction error for a signal in both validation blocks. Otherwise it uses one baseline. Set `period` to override discovery.

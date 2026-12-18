@@ -405,3 +405,48 @@ fn share_differences_survive_rounding_near_one() {
     assert_eq!(evidence.tail, Some(-expected));
     assert_eq!(evidence.largest_change.unwrap().delta_pp, 100. * expected);
 }
+
+#[test]
+fn csv_rejects_corruption_outside_the_monitored_column() {
+    let layout = base().layout;
+    // An unterminated note used to absorb all subsequent missing prices.
+    let lost = format!(
+        "day,price,note\n0,1,\"unfinished\n{}",
+        "1,,missing\n".repeat(36)
+    );
+    for input in [
+        lost.as_str(),
+        "day,price,\"note\n1,2,ok\n",
+        "day,price,note\n1,2,in\"side\n",
+        "day,price,note\n1,2,\"ok\"suffix\n",
+    ] {
+        assert!(layout.profile(input.as_bytes()).is_err());
+        assert!(sketchy::describe(input.as_bytes(), "price").is_err());
+        let err = sketchy::learn::learn_csv(input.as_bytes(), "s", "day", "price", json!({}))
+            .unwrap_err();
+        assert!(err.to_string().contains("CSV"), "{err}");
+    }
+}
+
+#[test]
+fn csv_quotes_survive_fragmented_reads_and_embedded_records() {
+    use std::io::{self, Read};
+    struct Short<'a>(&'a [u8], usize);
+    impl Read for Short<'_> {
+        fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+            let n = self.1.min(dst.len());
+            self.0.read(&mut dst[..n])
+        }
+    }
+    let text = "\u{feff}\"price\",note\r\n1,\"a,\"\"b\"\"\r\nc\"\n\r\n,雪\r11,\"\"";
+    for chunk in 1..=text.len() {
+        let got = base()
+            .layout
+            .profile(Short(text.as_bytes(), chunk))
+            .unwrap();
+        assert_eq!(got.bins, [1, 1]);
+        assert_eq!((got.nulls, got.invalid), (1, 0));
+        let bad = &text.as_bytes()[..text.len() - 1];
+        assert!(base().layout.profile(Short(bad, chunk)).is_err());
+    }
+}

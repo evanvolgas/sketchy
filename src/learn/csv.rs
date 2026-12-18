@@ -17,7 +17,7 @@ fn read(input: impl Read, tick_column: &str, column: &str) -> Result<Vec<Group>>
         !tick_column.is_empty() && !column.is_empty() && tick_column != column,
         "specify distinct tick and value columns"
     );
-    let mut reader = ::csv::Reader::from_reader(input.take(64 * 1024 * 1024 + 1));
+    let mut reader = crate::csv_input::reader(input.take(64 * 1024 * 1024 + 1));
     let headers = reader.headers()?;
     let index = |name: &str| -> Result<usize> {
         let mut matches = headers.iter().enumerate().filter(|(_, h)| *h == name);
@@ -66,7 +66,7 @@ fn read(input: impl Read, tick_column: &str, column: &str) -> Result<Vec<Group>>
             g.invalid += 1;
         }
     }
-    ensure!(reader.get_ref().limit() > 0, "learning CSV exceeds 64 MiB");
+    ensure!(reader.get_ref().bytes <= 64 * 1024 * 1024, "learning CSV exceeds 64 MiB");
     ensure!(groups.len() >= 48, "learning CSV needs at least 48 windows");
     Ok(groups)
 }

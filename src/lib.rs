@@ -9,6 +9,7 @@ pub mod arguments;
 pub mod attention;
 pub mod brief;
 pub mod calibration;
+mod csv_input;
 pub mod dbt;
 pub mod demo;
 pub mod embedding;
@@ -107,7 +108,7 @@ impl Layout {
 }
 
 fn visit_field(input: impl Read, column: &str, mut f: impl FnMut(&str)) -> Result<()> {
-    let mut reader = csv::Reader::from_reader(input);
+    let mut reader = csv_input::reader(input);
     let mut indices = reader
         .headers()?
         .iter()
