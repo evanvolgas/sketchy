@@ -31,7 +31,9 @@ Use `tools/list` to discover input schemas. Try asking your agent to run `shape_
 
 The [Rust SDK](https://github.com/modelcontextprotocol/rust-sdk) handles the protocol. The server reserves stdout for JSON-RPC. Check `isError` before reading `structuredContent`. The text output repeats the result. Unknown tools and invalid cursors produce protocol errors. Invalid arguments produce [tool errors](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling).
 
-Use one newline-terminated JSON object per request. Malformed JSON, duplicate keys anywhere in a message and lines over 2 MiB close the MCP session. Treat a missing response as an incomplete check.
+Use one newline-terminated JSON object per request. Malformed JSON, duplicate keys anywhere in a message and lines over 2 MiB including the newline close the MCP session. Treat a missing response as an incomplete check.
+
+Use lossless integer decoding for counts and generations. Clients that represent all numbers as binary64 can round integers above 9,007,199,254,740,991. For large counts, use the original file in the trusted job and inspect the pinned brief.
 
 ## HTTP
 
@@ -79,6 +81,7 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `audit_release` | `base_commit`, `candidate_commit`, `manifest`, `outputs`, `limits`, `checks` | One decision across all outputs and cross-table checks. |
 | `release_brief` | Optional `output`, `offset`, `limit`. Positive offsets require `receipt_digest` | [First blockers and counts](release.md). Only when configured at startup. CLI equivalent is `sketchy brief [QUERY.json] < release.json`. |
 | `investigate_release` | `release`, original `receipt_digest`, `parents`, optional `references` | [Reproduce and challenge](release.md#is-the-check-independent) the multi-output decision. At most 128 declared nodes, 512 dependencies and 128 named comparisons. |
+| `recheck_release` | `release`, `current` | Compare a replay against [publisher requirements and the retained receipt](release.md#could-someone-relax-the-rule). |
 | `recheck` | `audit`, `audit_id`, `current` | Recompute the result and check publisher-supplied identity. Always enforce eligibility again at commit. |
 | `mix` | `reference`, `current`, `min_trials` | Rate decomposition by group, composition, and unsupported contribution. |
 | `relationships` | `history`, `current`, optional `offset`, `limit` | [Exact patterns in trusted rows](diagnostics.md#did-the-payment-methods-add-up), draft exceptions and unsupported counts. |

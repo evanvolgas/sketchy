@@ -27,6 +27,32 @@ Call `release_brief` with `{}` and save `receipt_digest`. The first page shows u
 - To focus on one table, send the digest and its exact manifest alias in `output`. Aliases in this view allow up to 128 UTF-8 bytes without controls or surrounding whitespace. A passing table can belong to a rejected release. Omit `output` and reset the offset to find the blocker.
 - If a name or revision is shortened, consult the protected full receipt with the same digest. The brief never serves raw profiles.
 
+## Could someone relax the rule?
+
+Yes, if the same job controls both the data and every requirement. A pass under a three-error allowance looks just like a pass after correcting all three errors. Use `gate verify` in a separate publisher job to compare the audit with the current manifest and approved limits.
+
+This rehearsal simulates two parties with local files. The auditor used a relaxed rule. The publisher still requires zero orphans.
+
+```sh
+work=$(mktemp -d)
+jq '.limits.orphan_payment_keys = 3' "$release" > "$work/draft.json"
+"$sk" gate release < "$work/draft.json" > "$work/receipt.json"
+jq --arg pin "$(jq -er .receipt_digest "$work/receipt.json")" \
+  '{base_commit,candidate_commit,manifest,limits,receipt_digest:$pin}' \
+  "$release" > "$work/publisher.json"
+
+if "$sk" gate verify "$work/publisher.json" < "$work/draft.json" > "$work/result.json"; then
+  echo 'Unexpected pass' >&2
+  exit 1
+fi
+jq -e '.audit_verdict == "pass" and .verdict == "hold" and
+       .holds[0] == "cross-output contract changed"' "$work/result.json"
+```
+
+In production the publisher obtains the current catalog revisions, expected output identities, policy digests and limits independently of the writer. Obtain the original receipt digest from the protected auditor record. A caller controlling both inputs can manufacture agreement. The equivalent `recheck_release` operation accepts `release` and `current` inline for inspection.
+
+Proceed only on a successful verification. A separate publisher still needs to check authorization, freshness, revocation and current state atomically with the catalog change. Replaying these files cannot detect a policy that was revoked and later restored to the same values. The [single-output PostgreSQL example](../integrations/postgres/README.md) enforces policy generations under lock.
+
 ## Is the check independent?
 
 Suppose orders and the comparison ledger both use the same currency feed. They can agree down to the cent while both use the wrong exchange rate.

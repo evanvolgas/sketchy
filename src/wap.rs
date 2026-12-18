@@ -476,6 +476,82 @@ impl Release {
     }
 }
 
+/// Current catalog and approved obligations from the publisher. The protected
+/// receipt comes from the auditor. Never infer these from a draft at recheck.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseExpectation {
+    pub base_commit: String,
+    pub candidate_commit: String,
+    pub manifest: BTreeMap<String, Identity>,
+    pub limits: BTreeMap<String, u64>,
+    pub receipt_digest: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecheckRelease {
+    pub release: Release,
+    pub current: ReleaseExpectation,
+}
+
+impl RecheckRelease {
+    pub fn run(&self) -> Result<serde_json::Value> {
+        let receipt = self.release.evaluate()?;
+        let pin = receipt.fingerprint()?;
+        let expected = &self.current;
+        let mut holds = Vec::new();
+        for (matches, reason) in [
+            (
+                self.release.base_commit == expected.base_commit,
+                "base commit changed",
+            ),
+            (
+                self.release.candidate_commit == expected.candidate_commit,
+                "candidate commit changed",
+            ),
+            (
+                self.release.manifest == expected.manifest,
+                "output identities or policy digests changed",
+            ),
+            (
+                self.release.limits == expected.limits,
+                "cross-output contract changed",
+            ),
+            (
+                pin == expected.receipt_digest,
+                "retained receipt differs from replay",
+            ),
+        ] {
+            if !matches {
+                holds.push(reason);
+            }
+        }
+        let unchanged = holds.is_empty();
+        let verdict = if !unchanged && receipt.verdict == "pass" {
+            "hold"
+        } else {
+            receipt.verdict
+        };
+        if !unchanged {
+            holds.push("obtain the current publisher requirements and a fresh audit");
+        } else if verdict == "hold" {
+            holds.push("incomplete audit, inspect the retained receipt");
+        }
+        let violations = if verdict == "reject" {
+            vec!["rejected audit, inspect the retained receipt"]
+        } else {
+            Vec::new()
+        };
+        Ok(serde_json::json!({
+            "verdict":verdict, "audit_verdict":receipt.verdict,
+            "receipt_digest":pin, "unchanged":unchanged,
+            "eligible":verdict=="pass", "atomic_check_still_required":true,
+            "holds":holds, "violations":violations,
+        }))
+    }
+}
+
 #[test]
 fn release_fingerprint_covers_the_decision_details() {
     let release: Release =

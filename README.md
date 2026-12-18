@@ -60,7 +60,7 @@ Write a private draft and seal its revision. Audit that revision with Sketchy. K
 
 To see why a two-table release is blocked, run `target/release/sketchy brief < examples/wap/release.json`. The first page separates three unmatched payments from an advisory price shift. [Inspect the evidence](docs/release.md) or give an agent read-only access to that snapshot over MCP.
 
-Only a passing `sketchy gate` exits zero. For MCP, HTTP and `sketchy call`, inspect the returned `verdict`. [Run all three cases](examples/README.md#try-all-three-verdicts).
+Only a passing `sketchy gate` exits zero. [Verify the publisher’s requirements](docs/release.md#could-someone-relax-the-rule) to catch a pass under a relaxed rule. For MCP, HTTP and `sketchy call`, inspect the returned `verdict`. [Run all three cases](examples/README.md#try-all-three-verdicts).
 
 A blocked draft can be fixed before readers are affected. [Preview alerts](examples/README.md#decide-when-to-interrupt-someone) to see when an owner notice, page or resolution would go out. Sketchy sends no messages.
 

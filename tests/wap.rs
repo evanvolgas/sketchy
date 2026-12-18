@@ -198,3 +198,57 @@ fn tiny_breaches_keep_the_measurement_and_threshold_distinct() {
     assert!(text.contains("5e-7 percentage points"), "{text}");
     assert!(!text.contains("0.0000"));
 }
+
+#[test]
+fn passing_replay_needs_the_publishers_manifest_rules_and_retained_decision() {
+    let mut r: Value = serde_json::from_str(include_str!("../examples/wap/release.json")).unwrap();
+    r["checks"]["orphan_payment_keys"] = json!(0);
+    let digest = |release: &Value| {
+        invoke("audit_release", release.clone()).unwrap()["receipt_digest"].clone()
+    };
+    let current = json!({"base_commit":r["base_commit"],"candidate_commit":r["candidate_commit"],
+        "manifest":r["manifest"],"limits":r["limits"],"receipt_digest":digest(&r)});
+    let verify = |release: &Value, current: &Value| {
+        invoke(
+            "recheck_release",
+            json!({"release":release,"current":current}),
+        )
+        .unwrap()
+    };
+    let ok = verify(&r, &current);
+    assert_eq!(ok["eligible"], true);
+    assert_eq!(ok["atomic_check_still_required"], true);
+    for (path, value) in [
+        ("/base_commit", json!("advanced")),
+        ("/candidate_commit", json!("superseded")),
+        ("/manifest/orders/base_generation", json!(10)),
+        ("/manifest/payments/expected_rows", json!(1001)),
+        ("/manifest/orders/policy_digest", json!("rotated")),
+        ("/limits", json!({"replacement_rule":0})),
+        ("/receipt_digest", json!("another-audit")),
+    ] {
+        let mut changed = current.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        let v = verify(&r, &changed);
+        assert_eq!(v["audit_verdict"], "pass");
+        assert_eq!(v["verdict"], "hold");
+        assert_eq!(v["eligible"], false);
+    }
+    // The auditor genuinely issued a pass, but against a relaxed rule.
+    r["checks"]["orphan_payment_keys"] = json!(3);
+    r["limits"]["orphan_payment_keys"] = json!(3);
+    let mut approved = current.clone();
+    approved["receipt_digest"] = digest(&r);
+    let v = verify(&r, &approved);
+    assert_eq!(v["audit_verdict"], "pass");
+    assert_eq!(v["holds"][0], "cross-output contract changed");
+    assert_eq!(v["eligible"], false);
+    r["limits"]["orphan_payment_keys"] = json!(0);
+    assert_eq!(verify(&r, &current)["verdict"], "reject");
+    r["checks"] = json!({});
+    approved["receipt_digest"] = digest(&r);
+    let v = verify(&r, &approved);
+    assert_eq!(v["unchanged"], true);
+    assert_eq!(v["verdict"], "hold");
+    assert_eq!(v["eligible"], false);
+}

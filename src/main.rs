@@ -27,6 +27,7 @@ sketchy pg-policy JOB.json [POLICY.json]
 sketchy pg-audit JOB.json [POLICY.json TARGET_DIR EXIT_CODE]
 sketchy dbt-check POLICY.json TARGET_DIR EXIT_CODE
 sketchy gate [release] < audit.json
+sketchy gate verify PUBLISHER.json < release.json
 sketchy brief [QUERY.json] < release.json
 sketchy describe COLUMN FILE.csv | profile POLICY TICK FILE.csv | compare POLICY BASE.csv CURRENT.csv
 sketchy replay POLICY < windows.jsonl | stream POLICY PARTITIONS [EXPECTED_TICKS] < batches.jsonl";
@@ -44,7 +45,7 @@ fn help(command: Option<&str>) {
             "Summarize one release. Select output or limit. A positive offset requires the first receipt_digest. Use gate release for CI. Set SKETCHY_RELEASE to an absolute release request file before running mcp or serve to expose a fixed release_brief snapshot."
         }
         Some("gate") => {
-            "Supply an audit on stdin. Use gate release for a multi-output request. Only a pass exits zero."
+            "Supply an audit on stdin. Use gate release for a multi-output request. Use gate verify PUBLISHER.json to compare it with a protected receipt and current publisher requirements. Only a pass exits zero."
         }
         Some("dbt-check") => {
             "Read manifest.json and run_results.json in TARGET_DIR. Supply the build exit code and an independent test policy. Only a pass exits zero."
@@ -259,7 +260,10 @@ fn replay(policy: Policy) -> Result<()> {
 async fn main() -> Result<()> {
     let argv: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = argv.iter().map(String::as_str).collect();
-    if args.is_empty() || args.iter().any(|a| matches!(*a, "--help" | "-h")) {
+    if matches!(
+        args.as_slice(),
+        [] | ["--help" | "-h"] | [_, "--help" | "-h"]
+    ) {
         help(args.first().copied());
         return Ok(());
     }
@@ -305,6 +309,13 @@ async fn main() -> Result<()> {
         }
         ["gate"] => decision(invoke("audit")?),
         ["gate", "release"] => decision(invoke("audit_release")?),
+        ["gate", "verify", path] => {
+            let request = sketchy::wap::RecheckRelease {
+                current: json_file(path)?,
+                release: serde_json::from_value(read_json(io::stdin().lock())?)?,
+            };
+            decision(request.run()?)
+        }
         #[cfg(feature = "history")]
         ["watch", "init", db, name] => print_json(sketchy::learn::watch::init(
             db.as_ref(),
