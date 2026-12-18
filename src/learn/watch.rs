@@ -157,7 +157,7 @@ impl Frames {
         write(path, name, Input::Frames(self))
     }
 
-    fn aggregate(self, model: &mut Model) -> Result<(Vec<Window>, usize)> {
+    fn aggregate(mut self, model: &mut Model) -> Result<(Vec<Window>, usize)> {
         ensure!(
             (1..=2048).contains(&self.frames.len())
                 && self
@@ -171,7 +171,15 @@ impl Frames {
                     <= 100_000,
             "provide 1..2048 frames with at most 100000 input bins"
         );
-        let id = digest(&self)?;
+        for frame in &mut self.frames {
+            frame.layout.normalize_zeros();
+        }
+        // Consumer restarts may interleave partitions differently. Hash
+        // the same logical envelopes in stable per-partition order, but
+        // process fresh input in arrival order to enforce the skew bound.
+        let mut canonical = self.frames.iter().collect::<Vec<_>>();
+        canonical.sort_by_key(|f| f.partition);
+        let id = digest((self.partitions, canonical))?;
         let first = model.reference.through_tick + 1;
         let previous = model.stream.as_ref().map(|s| s.last_batch.clone());
         let mut engine = match model.stream.take() {
@@ -262,6 +270,9 @@ fn write(path: &Path, name: &str, input: Input) -> Result<Value> {
     // Retry checks and scoring share the same locked cursor. A concurrent
     // writer cannot slip in between reading and advancing the checkpoint.
     let seen = windows.partition_point(|w| w.tick <= through);
+    for window in &mut windows {
+        window.layout.normalize_zeros();
+    }
     let ids = windows.iter().map(digest).collect::<Result<Vec<_>>>()?;
     {
         let mut lookup =

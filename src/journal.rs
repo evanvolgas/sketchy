@@ -22,6 +22,13 @@ pub(crate) fn connect(path: &Path, write: bool) -> Result<Connection> {
         path.is_absolute() || path.file_name().is_some(),
         "specify a database file"
     );
+    // SQLite may interpret special names and URIs even after the file
+    // check, acknowledging writes to memory or a different database.
+    ensure!(
+        path.as_os_str() != ":memory:"
+            && !path.as_os_str().as_encoded_bytes().starts_with(b"file:"),
+        "use a persistent database path, not a SQLite URI or in-memory database"
+    );
     if write {
         let mut file = OpenOptions::new();
         #[cfg(unix)]
@@ -40,7 +47,7 @@ pub(crate) fn connect(path: &Path, write: bool) -> Result<Connection> {
         "journal must be a regular file"
     );
     let mut conn = Connection::open_with_flags(
-        path,
+        std::path::absolute(path)?,
         Flags::SQLITE_OPEN_NO_MUTEX
             | if write {
                 Flags::SQLITE_OPEN_READ_WRITE

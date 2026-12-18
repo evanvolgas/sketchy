@@ -445,3 +445,94 @@ fn the_whole_last_stream_batch_is_retryable_beyond_eight_offsets() {
     assert!(send(2, &frames).is_err());
     assert!(send(1, &frames[..1]).is_err());
 }
+
+#[test]
+fn sqlite_special_names_must_not_acknowledge_volatile_writes() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let tmp = Temp::path("special");
+    let dir = tmp.0.parent().unwrap();
+    for name in [
+        ":memory:",
+        "file::memory:",
+        "file:other?mode=memory",
+        "file:other",
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sketchy"))
+            .args(["journal", "record", name, "orders"])
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{}", example()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("persistent database")
+        );
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn signed_zero_does_not_change_retry_identity() {
+    use sketchy::{demo::learning_request, learn::watch, operations::invoke};
+    let tmp = Temp::path("signed-zero");
+    let mut req = learning_request();
+    req["layout"]["cuts"] = json!([0.]);
+    let fit = invoke("learn", req).unwrap();
+    watch::init(&tmp.0, "direct", fit.clone()).unwrap();
+    watch::init(&tmp.0, "stream", fit.clone()).unwrap();
+    for cut in [-0.0, 0.0] {
+        let layout = json!({"column":fit["policy"]["layout"]["column"],"cuts":[cut]});
+        let windows=(140..152).map(|tick|json!({"tick":tick,"complete":false,"bins":[0,0],"nulls":0,"invalid":0,"series":fit["policy"]["series"],"layout":layout})).collect::<Vec<_>>();
+        let frames=(140..152).map(|tick|json!({"partition":0,"offset":tick-140,"tick":tick,"payload":"missing","series":fit["policy"]["series"],"layout":layout})).collect::<Vec<_>>();
+        let direct = serde_json::from_value::<watch::Batch>(json!({"windows":windows}))
+            .unwrap()
+            .append(&tmp.0, "direct")
+            .unwrap();
+        let stream =
+            serde_json::from_value::<watch::Frames>(json!({"partitions":1,"frames":frames}))
+                .unwrap()
+                .ingest(&tmp.0, "stream")
+                .unwrap();
+        assert_eq!(direct["entries"], stream["entries"]);
+    }
+    let query = serde_json::from_value::<watch::Query>(
+        json!({"name":"direct","compare_to":"stream","first":140,"last":151,"incidents":[]}),
+    )
+    .unwrap();
+    assert_eq!(query.read(&tmp.0).unwrap()["cost_change"], 0.);
+}
+
+#[test]
+fn redelivery_can_change_interleaving_but_never_partition_order() {
+    use sketchy::{demo::learning_request, learn::watch, operations::invoke};
+    let db = Temp::path("interleaved");
+    let fit = invoke("learn", learning_request()).unwrap();
+    watch::init(&db.0, "feed", fit.clone()).unwrap();
+    let mut frames = Vec::new();
+    for offset in 0..15 {
+        for partition in 0..2 {
+            frames.push(
+                json!({"series":fit["policy"]["series"],"layout":fit["policy"]["layout"],
+                "tick":140+offset,"partition":partition,"offset":offset,"payload":"missing"}),
+            );
+        }
+    }
+    let send = |v: &[Value]| {
+        serde_json::from_value::<watch::Frames>(json!({"partitions":2,"frames":v}))
+            .unwrap()
+            .ingest(&db.0, "feed")
+    };
+    assert_eq!(send(&frames).unwrap()["inserted"], 15);
+    frames.sort_by_key(|f| f["partition"].as_u64());
+    let repeat = send(&frames).unwrap();
+    assert_eq!(repeat["replayed_frames"], 30);
+    assert_eq!(repeat["inserted"], 0);
+    frames.swap(0, 1);
+    assert!(send(&frames).is_err());
+}
