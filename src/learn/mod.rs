@@ -470,7 +470,17 @@ fn select(
     const FACTORS: [f64; 11] = [2.5, 2., 3., 1.5, 4., 5., 6., 8., 10., 1., f64::INFINITY];
     let mut tested = 0;
     let mut eligible = 0;
-    let rank = |s: &Score| (s.blockers.len(), s.missed, s.cost);
+    // Small challenges and review burden break cost ties only. They
+    // never override a known miss, failed budget or primary challenge.
+    let rank = |s: &Score| {
+        (
+            s.blockers.len(),
+            s.missed,
+            s.cost,
+            s.background_review_only_ticks,
+            s.sensitivity_cost,
+        )
+    };
     let mut seen = std::collections::HashSet::new();
     let mut evaluate = |policy: Policy, best: &mut Option<Choice>| {
         let thresholds = policy

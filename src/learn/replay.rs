@@ -40,6 +40,7 @@ struct Scenario {
     duration: usize,
     tested: usize,
     tested_phases: usize,
+    sensitivity_check: bool,
     skipped: usize,
     missed: usize,
     delay_ticks: usize,
@@ -164,6 +165,8 @@ impl Feedback {
             let idx = labels.partition_point(|l| l.last < d.tick);
             let event = labels.get(idx).filter(|l| l.first <= d.tick).map(|_| idx);
             score.review_ticks += usize::from(d.status == "review");
+            score.background_review_only_ticks +=
+                usize::from(event.is_none() && !d.incident && d.status == "review");
             score.record(
                 d.tick,
                 d.incident,
@@ -312,7 +315,10 @@ pub(super) struct Score {
     #[serde(flatten)]
     pub coverage: Coverage,
     review_ticks: usize,
+    pub background_review_only_ticks: usize,
     pub cost: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensitivity_cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reference_penalty: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -454,9 +460,18 @@ impl<'a> Block<'a> {
                 (_, false) => [0.02, 0.05, 0.20],
                 (_, true) => [0.03, 0.08, 0.25],
             };
+            // A small change in a rare error rate can be consequential
+            // well before a multi-point spike becomes visible.
+            let small = match signal {
+                Signal::Volume => 0.05,
+                Signal::Shape => 0.01,
+                _ => 0.005,
+            } * if held_out { 1.5 } else { 1. };
             // Hold size fixed for a brief versus persistent fault. Persistence
             // rules alone can otherwise look good while missing all short spikes.
             for (change, duration) in [
+                (small, 1),
+                (small, 3),
                 (shifts[0], 1),
                 (shifts[0], 3),
                 (shifts[1], 2),
@@ -468,6 +483,7 @@ impl<'a> Block<'a> {
                     duration,
                     tested: 0,
                     tested_phases: 0,
+                    sensitivity_check: change == small,
                     skipped: 0,
                     missed: 0,
                     delay_ticks: 0,
@@ -678,7 +694,10 @@ impl<'a> Block<'a> {
                     scenario.missed += 1;
                 }
             }
-            score.review_ticks += usize::from(state.streaks.iter().any(Streak::breached));
+            let review = state.streaks.iter().any(Streak::breached);
+            score.review_ticks += usize::from(review);
+            score.background_review_only_ticks +=
+                usize::from(row.incident.is_none() && !state.active && review);
             score.record(
                 tick,
                 state.active,
@@ -729,16 +748,22 @@ impl<'a> Block<'a> {
         let c = request.costs;
         // More start times improve precision without giving the largest
         // faults more weight than smaller or longer scenarios.
-        let mut tested = 0;
-        let mut total = 0.;
-        for s in &score.synthetic {
-            if s.tested > 0 {
-                tested += 1;
-                total += (c.miss * s.missed as f64 + c.late_tick * s.delay_ticks as f64)
+        let mean_cost = |sensitivity| {
+            let mut n = 0;
+            let mut sum = 0.;
+            for s in score
+                .synthetic
+                .iter()
+                .filter(|s| s.sensitivity_check == sensitivity && s.tested > 0)
+            {
+                n += 1;
+                sum += (c.miss * s.missed as f64 + c.late_tick * s.delay_ticks as f64)
                     / s.tested as f64;
             }
-        }
-        score.cost += total / tested.max(1) as f64;
+            (n > 0).then(|| sum / n as f64)
+        };
+        score.cost += mean_cost(false).unwrap_or_default();
+        score.sensitivity_cost = mean_cost(true);
         score
     }
 }

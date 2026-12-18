@@ -281,7 +281,14 @@ fn a_weekly_challenge_cannot_sample_only_one_day() {
     }
     let result = learn(req);
     assert_eq!(result["status"], "abstain");
-    assert_eq!(result["tuning"]["synthetic"][3]["missed"], 60);
+    assert_eq!(
+        result["tuning"]["synthetic"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["missed"],
+        60
+    );
 }
 
 #[test]
@@ -363,7 +370,11 @@ fn test_every_large_fault_start_including_real_recovery() {
     req["incidents"] = json!(labels);
     let fit = learn(req);
     assert_eq!(fit["status"], "shadow");
-    let last = &fit["holdout"]["synthetic"][3];
+    let last = fit["holdout"]["synthetic"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
     assert_eq!(last["tested"], 104);
     assert_eq!(last["missed"], 8);
 }
