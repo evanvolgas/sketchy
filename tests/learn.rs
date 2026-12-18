@@ -350,6 +350,11 @@ fn heavy_and_light_seasons_use_frozen_limits_in_both_replay_and_shadow() {
             nominal * scale[slot].as_f64().unwrap()
         );
     }
+    // A valid nominal rate can become impossible after seasonal scaling.
+    let mut outside = fit["policy"].clone();
+    outside["rules"][0]["threshold"] = json!(0.5);
+    outside["rules"][0]["urgent_threshold"] = Value::Null;
+    assert!(invoke("replay", json!({"policy":outside,"windows":windows})).is_err());
     for bad in [json!([1., 1.]), json!([0., 1., 1.]), json!([1., 5., 1.])] {
         let mut policy = fit["policy"].clone();
         policy["rules"][0]["phase_scale"] = bad;

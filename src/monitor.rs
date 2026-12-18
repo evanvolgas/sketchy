@@ -96,14 +96,18 @@ impl Policy {
                 rule.signal != Signal::Tail || !self.layout.cuts.is_empty(),
                 "tail requires numeric cuts"
             );
+            let valid_scale = |&scale: &f64| {
+                let largest = rule.urgent_threshold.unwrap_or(rule.threshold);
+                (0.25..=4.).contains(&scale)
+                    && rule.threshold * scale > 0.
+                    && (largest * scale).is_finite()
+                    && (rule.signal == Signal::Volume || largest <= 1. / scale)
+            };
             ensure!(
                 rule.phase_scale.is_empty()
                     || (rule.phase_scale.len() == self.period as usize
-                        && rule.phase_scale.iter().all(|s| (0.25..=4.).contains(s)
-                            && (rule.threshold * s).is_finite()
-                            && rule.threshold * s > 0.
-                            && rule.urgent_threshold.is_none_or(|u| (u * s).is_finite()))),
-                "expected one finite phase scale from 0.25 to 4 per slot"
+                        && rule.phase_scale.iter().all(valid_scale)),
+                "expected one phase scale from 0.25 to 4 per slot with thresholds in range"
             );
             if let Some(urgent) = rule.urgent_threshold {
                 ensure!(

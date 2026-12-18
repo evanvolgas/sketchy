@@ -437,7 +437,9 @@ impl Noise {
         let cap = if self.signal == Signal::Volume {
             f64::MAX
         } else {
-            1.
+            // Even in the quietest slot, keep the effective share limit
+            // at or below 100 percentage points.
+            1. / self.phase_scale.iter().copied().fold(1., f64::max)
         };
         let threshold = (center + factor * noise).min(high + 2. * noise).min(cap);
         // A single unreviewed extreme must not set the emergency threshold.
