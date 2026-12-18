@@ -127,6 +127,10 @@ operations! {
         "Decompose a rate change into shifts within groups, changes in group shares and unresolved contributions. Use mutually exclusive groups and complete totals.",
     "drift_panel": crate::panel::DriftPanel =>
         "Check aligned anomaly scores against matching clean history. One advisory review for an isolated spike or a broader change. Inspect support before interpreting a quiet result.",
+    "pca_fit": crate::pca::PcaFit =>
+        "Learn a frozen principal component model from trusted named measurements. Check calibration, holdout evidence and support. Shadow use only.",
+    "pca_score": crate::pca::PcaScore =>
+        "Score later measurement vectors against a frozen PCA model. Inspect anomalous combinations and residual contributions. Advisory only.",
     "embedding_fit": crate::embedding::EmbeddingFit =>
         "Fit a fixed projection layout and reference summary on trusted embeddings. Sensitive input. Prefer local JSONL for large or private data.",
     "embedding_profile": crate::embedding::EmbeddingProfile =>
