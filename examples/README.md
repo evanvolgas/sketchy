@@ -98,11 +98,18 @@ Use actual later observations for evaluation. Define both periods’ absolute bu
 ## Replay a stream
 
 ```sh
-"$sk" stream examples/stream-policy.json 2 4 < examples/stream.jsonl |
-  "$sk" replay examples/stream-policy.json |
-  jq -c '{tick, status, incident, transition}'
+(
+  set -eu
+  stage=$(mktemp -d)
+  trap 'rm -f "$stage/windows" "$stage/result"; rmdir "$stage"' EXIT
+  "$sk" stream examples/stream-policy.json 2 4 < examples/stream.jsonl > "$stage/windows"
+  "$sk" replay examples/stream-policy.json < "$stage/windows" > "$stage/result"
+  jq -c '{tick, status, incident, transition}' "$stage/result"
+)
 ```
+
+A truncated file can produce valid early windows before failing. Keep finite output private until both commands succeed.
 
 The arguments `2 4` mean two partitions and four expected windows. Tick 0 trains the baseline. At ticks 1 and 2, 20% of prices are missing. The [policy](stream-policy.json) requires two consecutive breaches, so the incident opens at tick 2. Tick 3 lacks a partition. The incident stays open because an incomplete window cannot prove recovery.
 
-See the [Kafka reader](kafka.rs) for finite broker ranges or the [API guide](../docs/api.md) to run the same checks from an agent or job.
+See the [Kafka reader](kafka.rs) for finite, uncompressed ranges on a trusted loopback broker or the [API guide](../docs/api.md) to run the same checks from an agent or job.

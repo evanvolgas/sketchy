@@ -2,7 +2,7 @@
 
 A distribution can look fine while the data is wrong. These examples use Rust, `jq` and made-up data. All the results on this page are **advisory**. They never block a draft, update a baseline or page an owner.
 
-Run the blocks in one shell from the repository root.
+Run the blocks in one shell from the repository root. The quiet audit uses OpenSSL to generate an independent seed.
 
 ```sh
 cargo build --locked --release
@@ -27,7 +27,7 @@ Expect one affected row. Read the last column of a sum or product as the result.
 
 Sketchy proposes rules on the first half of trusted history and tries to disprove them on the second half. Candidates include sums of two to four terms, products of two, ordering, paired nulls and repeated category mappings. Use integer units such as cents. Supply 64–8,192 ordered history rows and 1–8,192 draft rows with the same 2–16 columns, at most 131,072 cells altogether. Use the CLI for sensitive inputs.
 
-An unseen mapping key gives no support for that direction. Another rule may still flag the row. Check `incomplete` and `unsupported` even on a review. `offset` and `limit` page the suggestions, with broken rules first. Review a rule with its owner before making it a required check. Swapping two equally priced orders can satisfy every arithmetic rule. [Compare their keys](release.md#reconcile-by-key) when assignments matter.
+A result of `no_exceptions` covers only the rules that survived validation. History can preserve a retired assignment or reject a legitimate migration. Check a current catalog when the allowed values change. An unseen mapping key gives no support for that direction. Another rule may still flag the row. Check `incomplete` and `unsupported` even on a review. `offset` and `limit` page the suggestions, with broken rules first. Review a rule with its owner before making it a required check. Swapping two equally priced orders can satisfy every arithmetic rule. [Compare their keys](release.md#reconcile-by-key) when assignments matter.
 
 ### Which column is the key?
 
@@ -138,4 +138,4 @@ echo "$draw" | jq --argjson s "$sample" \
 
 Expect one confirmed miss and a **one-sided 95% upper confidence bound of 38** harmful ticks among the 100 quiet ones. Even zero misses in this sample would give an upper bound of 24. These bounds concern this fixed population. They say nothing about the 50 unscored ticks, recall across distinct incidents or future behavior.
 
-Use up to 100,000 scheduled ticks and sample up to 2,048 quiet ones. Sketchy samples without replacement by seeded priority. It inverts the [hypergeometric lower tail](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/Hypergeometric.html), retaining the largest count with tail probability at least 0.05, including numerical near ties. This assumes a single unbiased draw and accurate labels. Omit unknowns from both lists. An incomplete review gives the range still possible and withholds `upper_95`. The planning number `if_none_found_upper_95` assumes every sampled tick clears.
+Use up to 100,000 scheduled ticks and sample up to 2,048 quiet ones. Sketchy samples without replacement by seeded priority. It inverts the [hypergeometric lower tail](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/Hypergeometric.html), retaining the largest count with tail probability at least 0.05, including a conservative numerical margin of 1e−10 in probability. At a very close boundary this can allow one additional possible miss. This assumes a single unbiased draw and accurate labels. Omit unknowns from both lists. An incomplete review gives the range still possible and withholds `upper_95`. The planning number `if_none_found_upper_95` assumes every sampled tick clears.

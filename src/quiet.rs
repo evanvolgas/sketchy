@@ -116,10 +116,11 @@ impl QuietAudit {
         ))?;
         let mut report = json!({"status":"planned","plan_id":plan,"quiet":quiet,
             "unscored":self.outcomes.matches('?').count(),"reviews":self.outcomes.matches('1').count(),
-            "sample_size":n,"if_none_found_upper_95":upper(quiet,n,0),
+            "sample_size":n,"series":self.series,"policy_id":self.policy_id,"first_tick":self.first_tick,
             "scope":"Harmful quiet ticks on this timeline only. Requires one independent random draw and accurate labels. No inference about unscored ticks, future windows or incident recall."});
         let Some(draw) = self.draw else {
             ensure!(self.review.is_none(), "a review requires the original draw");
+            report["if_none_found_upper_95"] = json!(upper(quiet, n, 0));
             return Ok(report);
         };
         ensure!(draw.plan_id == plan, "different sampling plan");

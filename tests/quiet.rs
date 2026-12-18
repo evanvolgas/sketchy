@@ -31,6 +31,7 @@ fn sample_is_reproducible_and_missing_labels_are_never_assumed_clean() {
     assert_eq!(partial["status"], "incomplete");
     assert_eq!(partial["possible_harmful"], json!([1, 92]));
     assert!(partial.get("upper_95").is_none());
+    assert!(partial.get("if_none_found_upper_95").is_none());
     p["review"]["cleared"] = json!(&ticks[1..]);
     let full = run(&p);
     assert_eq!(full["status"], "reviewed");
