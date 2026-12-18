@@ -130,9 +130,9 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'invalid order shape';
     END IF;
-    -- Verify that every value can be read in the exact integer type.
-    PERFORM order_id, price_cents FROM jsonb_to_recordset(rows_json)
-        AS x(order_id bigint, price_cents bigint);
+    -- Seal the same ordered multiset as the Rust collector, including duplicates.
+    SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.order_id,x.price_cents),'[]'::jsonb)
+        INTO rows_json FROM jsonb_to_recordset(rows_json) AS x(order_id bigint, price_cents bigint);
     hash := encode(sha256(convert_to(rows_json::text, 'UTF8')), 'hex');
     INSERT INTO sk_guard.revisions(dataset,scope,revision,tick,payload,digest)
         VALUES(d,s,rev,t,rows_json,hash)

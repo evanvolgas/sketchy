@@ -65,6 +65,16 @@ expect "$(query -c "SET ROLE sk_observer; SELECT staged_by FROM sk_guard.revisio
 must_fail 'SET ROLE sk_reader; SELECT * FROM sk_guard.authorizations' 'permission denied'
 must_fail 'SET ROLE sk_authority; DELETE FROM sk_guard.authorizations' 'permission denied'
 must_fail "SET ROLE sk_writer; SELECT sk_guard.stage('orders','new','same',44,'[]')" 'revision already sealed'
+# Stage in two different orders. Both deliveries must hash as one sealed multiset.
+unordered='[{"order_id":2,"price_cents":100},{"order_id":1,"price_cents":null},{"order_id":1,"price_cents":10}]'
+seal() {
+    session writer_job -v batch="$1" <<'SQL'
+SELECT sk_guard.stage('orders','unsorted','same',43,:'batch'::jsonb);
+SQL
+}
+expect "$(seal "$unordered")" "$(seal "$(jq -c reverse <<<"$unordered")")"
+expect "$(query -c "SET ROLE sk_observer; SELECT payload->0->>'price_cents',row_count
+    FROM sk_guard.revisions WHERE scope='unsorted'")" "10|3"
 echo "Role isolation, immutable drafts and retry checks passed"
 
 # Verify how incomplete a successful aggregate can be under a restricted role.

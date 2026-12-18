@@ -32,15 +32,15 @@ Expect `Applied generation 9 once, reader sees exactly 1000 rows`.
 ## How the guard works
 
 1. An authority approves the policy and starting revision. A writer calls `stage` to seal an immutable draft for application roles. Pin the revision explicitly because several drafts can share a window.
-2. The auditor commits `begin_audit` **before collection**. This reservation supersedes prior attempts for the scope. An observer reads the candidate and independent ledger in one read-only snapshot.
-3. The auditor commits `decide` with the fresh receipt. `recorded` acknowledges storage only. Stop on any error, hold or reject. Use `revoke_audit` to cancel an active attempt.
-4. On a pass, a separate publisher calls `publish` in a short Read Committed transaction. The guard locks the head, checks identity, policy, generation and expiry, then updates the head and publication record together. Wait for commit. On `already_applied`, check `sk_guard.published` for current visibility.
+2. The auditor commits `begin_audit` **before collection**. This reservation supersedes prior attempts for the scope. The guard seals orders sorted by ID and price, preserving duplicates to match the collector. An observer reads the candidate and independent ledger in one read-only snapshot.
+3. The auditor commits `decide` with the fresh receipt. `recorded` acknowledges storage only. Commit even a returned `conflict` or `identity_mismatch` to persist the revocation. Rolling back can leave the earlier pass live. Stop on any error, hold or reject. Use `revoke_audit` to cancel an active attempt.
+4. On a pass, a separate publisher calls `publish` in a short Read Committed transaction. The guard locks the head, checks identity, policy, generation and expiry, then updates the head and publication record together. Wait for commit. On `already_applied`, have the observer verify the current head and generation. A reader can query `sk_guard.published`.
 
 Every policy update cancels the active attempt, even if the old policy returns. To restore earlier data, audit that revision again.
 
 ## Who approved the release?
 
-In the disposable database, an observer can trace each committed publication back to the sealed input, policy approval and decision. A rollback leaves no publication row. A retry with altered receipt evidence revokes the active decision, even when the audit ID and verdict match.
+In the disposable database, an observer can trace each committed publication back to the sealed input, policy approval and decision. A rollback leaves no publication row. Keep the original receipt for retries. A changed JSONB rendering, even `1000.0` in place of `1000`, can revoke an active decision with the same audit ID and verdict.
 
 ```sql
 SELECT p.dataset, p.scope, p.generation, a.candidate, r.digest, r.staged_by,
