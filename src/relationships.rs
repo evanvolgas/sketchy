@@ -42,6 +42,7 @@ struct Search<'a> {
     end: usize,
     total: usize,
     proposed: usize,
+    affected: Vec<bool>,
     suggestions: Vec<Suggestion<'a>>,
 }
 
@@ -83,6 +84,7 @@ impl<'a> Search<'a> {
         for i in self.end..self.total {
             match check(i) {
                 Some(false) => {
+                    self.affected[i - self.end] = true;
                     result.violations += 1;
                     if result.first_violations.len() < 5 {
                         result.first_violations.push(i - self.end);
@@ -164,42 +166,102 @@ fn arithmetic<'a>(s: &mut Search<'a>, numbers: &[(&'a str, Numbers)]) {
                 },
                 |i| Some(x[i]? <= y[i]?),
             );
-            if a > b {
+        }
+    }
+    // At most 16 numeric columns. Enumerate each unordered group of up to
+    // four inputs once. The final column always names the predicted result.
+    let varying: Vec<_> = numbers
+        .iter()
+        .filter(|(_, x)| {
+            let mut seen = BTreeSet::new();
+            x[..s.split].iter().flatten().any(|v| {
+                seen.insert(*v);
+                seen.len() >= 3
+            })
+        })
+        .collect();
+    for mask in 1u32..(1u32 << varying.len()) {
+        let n = mask.count_ones() as usize;
+        if !(2..=4).contains(&n) || n >= varying.len() {
+            continue;
+        }
+        let terms: Vec<_> = varying
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, c)| *c)
+            .collect();
+        for (j, (name, target)) in varying.iter().enumerate() {
+            if mask & (1 << j) != 0 {
                 continue;
             }
-            for &(c, ref z) in numbers {
-                if c == a || c == b {
+            let mut names: Vec<_> = terms.iter().map(|c| c.0).collect();
+            names.push(name);
+            for kind in ["sum", "product"] {
+                if kind == "product" && n != 2 {
                     continue;
                 }
-                // i64 products and sums fit in i128, including negative returns.
-                for kind in ["sum", "product"] {
-                    s.consider(
-                        kind,
-                        &[a, b, c],
-                        |part| {
-                            let mut distinct = [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
-                            for i in part {
-                                if let (Some(u), Some(v), Some(w)) = (x[i], y[i], z[i]) {
-                                    for (set, t) in distinct.iter_mut().zip([u, v, w]) {
-                                        set.insert(t);
-                                    }
-                                    if distinct.iter().all(|set| set.len() >= 3) {
-                                        return true;
-                                    }
-                                }
+                s.consider(
+                    kind,
+                    &names,
+                    |part| informative(&terms, target, part),
+                    |i| {
+                        let expected = i128::from(target[i]?);
+                        let mut value = i128::from(terms[0].1[i]?);
+                        for (_, x) in &terms[1..] {
+                            let next = i128::from(x[i]?);
+                            if kind == "sum" {
+                                value += next;
+                            } else {
+                                value *= next;
                             }
-                            false
-                        },
-                        |i| {
-                            let (u, v) = (i128::from(x[i]?), i128::from(y[i]?));
-                            let expected = if kind == "sum" { u + v } else { u * v };
-                            Some(expected == i128::from(z[i]?))
-                        },
-                    );
-                }
+                        }
+                        Some(value == expected)
+                    },
+                );
             }
         }
     }
+}
+
+// Every term must vary on the same complete rows. Reject identities padded
+// with terms that always cancel, e.g. earned + tax - tax = earned.
+fn informative(terms: &[&(&str, Numbers)], target: &Numbers, part: Range<usize>) -> bool {
+    let n = terms.len();
+    let mut distinct: Vec<BTreeSet<i64>> = vec![BTreeSet::new(); n + 1];
+    let mut subsets: Vec<_> = (1u32..(1 << n) - 1)
+        .filter(|m| m.count_ones() >= 2)
+        .collect();
+    for i in part {
+        let Some(total) = target[i] else {
+            continue;
+        };
+        if terms.iter().any(|(_, x)| x[i].is_none()) {
+            continue;
+        }
+        let mut values = [0i128; 4];
+        for (j, (_, x)) in terms.iter().enumerate() {
+            let v = x[i].unwrap();
+            values[j] = i128::from(v);
+            if distinct[j].len() < 3 {
+                distinct[j].insert(v);
+            }
+        }
+        if distinct[n].len() < 3 {
+            distinct[n].insert(total);
+        }
+        subsets.retain(|m| {
+            (0..n)
+                .filter(|k| *m & (1 << k) != 0)
+                .map(|k| values[k])
+                .sum::<i128>()
+                == 0
+        });
+        if subsets.is_empty() && distinct.iter().all(|s| s.len() >= 3) {
+            return true;
+        }
+    }
+    false
 }
 
 impl Relationships {
@@ -231,6 +293,7 @@ impl Relationships {
             end,
             total: n,
             proposed: 0,
+            affected: vec![false; n - end],
             suggestions: vec![],
         };
         let mut numbers = vec![];
@@ -310,6 +373,7 @@ impl Relationships {
         Ok(serde_json::json!({"advisory_only":true,"status":status,
             "training_rows":search.split,"validation_rows":end-search.split,"current_rows":n-end,
             "proposed":search.proposed,"validated":search.suggestions.len(),
+            "affected_rows":search.affected.iter().filter(|v|**v).count(),
             "violated":violated,"incomplete":incomplete,"suggestions":search.suggestions}))
     }
 }

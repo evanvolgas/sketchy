@@ -115,3 +115,44 @@ fn incidental_order_due_to_different_units_is_not_a_rule() {
     assert_eq!(report["validated"], 0);
     assert_eq!(report["status"], "inconclusive");
 }
+
+#[test]
+fn subtotal_discovery_preserves_unknown_inputs_and_counts_each_row_once() {
+    let history = (0..80)
+        .map(|i| {
+            let a = i % 7;
+            let b = i % 11;
+            let c = i % 5;
+            let d = i % 3;
+            json!({"a":a,"b":b,"c":c,"d":d,"subtotal":a+b+c,"total":a+b+c+d})
+        })
+        .collect::<Vec<_>>();
+    let mut draft = history[..12].to_vec();
+    draft[3]["b"] = json!(0);
+    draft[5]["c"] = Value::Null;
+    let result = discover(history, draft);
+    assert_eq!(result["affected_rows"], 1);
+    for cols in [
+        &["a", "b", "c", "subtotal"][..],
+        &["a", "b", "c", "d", "total"][..],
+    ] {
+        let sum = check(&result, "sum", cols);
+        assert_eq!(sum["first_violations"], json!([3]));
+        assert_eq!(sum["unsupported"], 1);
+    }
+}
+
+#[test]
+fn cancelling_inputs_cannot_pad_a_relationship() {
+    let history = (0..80)
+        .map(|i| json!({"a":i,"b":i*i,"c":-i*i,"d":i}))
+        .collect::<Vec<_>>();
+    let r = discover(history.clone(), history[..1].to_vec());
+    assert!(
+        !r["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "sum")
+    );
+}
