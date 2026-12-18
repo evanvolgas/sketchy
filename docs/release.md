@@ -124,7 +124,7 @@ Use [`sql_references`](../examples/wap/references.json) when several payments ca
 ```sh
 refs=examples/wap/references.json
 plan=$("$sk" call sql_references < "$refs")
-row=$(sqlite3 -batch -bail -separator , :memory: "
+row=$(sqlite3 -batch -bail -init /dev/null -separator , :memory: "
   CREATE TABLE orders(day_id INTEGER, id INTEGER);
   WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1000)
   INSERT INTO orders SELECT 42,i FROM ids;
@@ -164,23 +164,28 @@ request=$(jq '{
   fields:[{column:"customer_id",kind:"integer"},{column:"cents",kind:"integer"}],
   tick, expected_rows
 }' "$draft")
-plan=$(printf '%s\n' "$request" | "$sk" call sql_reconcile)
-row=$(sqlite3 -batch -bail -separator , :memory: "
-  CREATE TABLE ledger(day_id INTEGER, order_id INTEGER, customer_id INTEGER, cents INTEGER);
-  WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1000)
-  INSERT INTO ledger SELECT 42,i,i,100 FROM ids;
-  CREATE TABLE orders AS SELECT * FROM ledger;
-  UPDATE orders SET customer_id=3-customer_id WHERE order_id IN (1,2);
-  $(printf '%s\n' "$plan" | jq -er .sql)")
-query=$(printf '%s\n' "$request" | jq --arg id "$(printf '%s\n' "$plan" | jq -er .plan_id)" \
-  --argjson row "[$row]" '. + {plan_id:$id, complete:true, row:$row}')
-jq --argjson query "$query" '
-  .contract.limits.reconciliation_errors=0 | .reconciliation=$query' "$draft" |
-  "$sk" call audit |
-  jq '{verdict, violations, mismatches:.reconciliation.field_mismatches}'
+# Run a deliberately narrow check first. Then add the customer ID.
+for check in amounts both; do
+  spec=$(printf '%s\n' "$request" | jq --arg mode "$check" '
+    if $mode=="amounts" then .fields |= map(select(.column=="cents")) else . end')
+  plan=$(printf '%s\n' "$spec" | "$sk" call sql_reconcile)
+  row=$(sqlite3 -batch -bail -init /dev/null -separator , :memory: "
+    CREATE TABLE ledger(day_id INTEGER, order_id INTEGER, customer_id INTEGER, cents INTEGER);
+    WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1000)
+    INSERT INTO ledger SELECT 42,i,i,100 FROM ids;
+    CREATE TABLE orders AS SELECT * FROM ledger;
+    UPDATE orders SET customer_id=3-customer_id WHERE order_id IN (1,2);
+    $(printf '%s\n' "$plan" | jq -er .sql)")
+  jq --argjson spec "$spec" --argjson plan "$plan" --argjson row "[$row]" '
+    .contract.limits.reconciliation_errors=0 |
+    .reconciliation=($spec + {plan_id:$plan.plan_id, complete:true, row:$row})
+  ' "$draft" > "$work/$check.json"
+  "$sk" call audit < "$work/$check.json" |
+    jq '{verdict, violations, mismatches:.reconciliation.field_mismatches}'
+done
 ```
 
-Expect a rejection for two wrong customer IDs and zero wrong amounts. This example reuses simulated profiles and revisions. In a real job, run the query in one trusted read-only snapshot and collect all evidence against that same sealed candidate.
+The amounts-only check passes. Both amounts are correct. The second check rejects the exact same draft because two customers are wrong. This example reuses simulated profiles and revisions. In a real job, run the query in one trusted read-only snapshot and collect all evidence against that same sealed candidate.
 
 Have the publisher independently generate the approved plan from the exact revision, reference revision, keys, fields, relations and scope. Require its `reconciliation_plan_id` in the expected output identity and approve the new policy digest with the zero limit. Verify both at publication. An auditor that omits a field or substitutes a manual zero can still get a passing audit. The publisher’s plan pin catches the substitution. Keep an authenticated record of execution. A job that fabricates the result of the right plan can fool this check.
 
@@ -193,19 +198,17 @@ Attach one decoded query input as `reconciliation` and omit the manual `reconcil
 
 ### Recheck one draft
 
-For one output, `gate recheck` reads a publisher file containing `current` and `audit_id`. Here a trusted publisher still requires the two-field plan. A second audit reports a manual zero in its place. Even with that second audit’s genuine ID the job must stop.
+For one output, `gate recheck` reads a publisher file containing `current` and `audit_id`. Here a trusted publisher still requires the two-field plan. Suppose the auditor ran only the amounts check above. Its pass is genuine. The publisher still needs to stop.
 
 ```sh
-jq '.contract.limits.reconciliation_errors=0' "$draft" > "$work/required.json"
-# Derive the expected identity from the approved template and independent plan.
-"$sk" call audit < "$work/required.json" |
-  jq --arg id "$(printf '%s\n' "$plan" | jq -er .plan_id)" \
-  '.identity + {reconciliation_plan_id:$id}' > "$work/current.json"
-jq '.checks.reconciliation_errors=0' "$work/required.json" > "$work/manual.json"
-"$sk" gate < "$work/manual.json" |
+# The publisher uses the approved two-field specification for this rehearsal.
+approved=$(printf '%s\n' "$request" | "$sk" call sql_reconcile | jq -er .plan_id)
+"$sk" call audit < "$work/both.json" |
+  jq --arg id "$approved" '.identity + {reconciliation_plan_id:$id}' > "$work/current.json"
+"$sk" gate < "$work/amounts.json" |
   jq --slurpfile expected "$work/current.json" \
   '{audit_id,current:$expected[0]}' > "$work/one.json"
-if "$sk" gate recheck "$work/one.json" < "$work/manual.json" > "$work/verified.json"; then
+if "$sk" gate recheck "$work/one.json" < "$work/amounts.json" > "$work/verified.json"; then
   echo "Unexpected acceptance" >&2
   exit 1
 fi
@@ -213,4 +216,4 @@ jq -e 'select(.audit_verdict=="pass" and .verdict=="hold" and .eligible==false)'
   "$work/verified.json"
 ```
 
-The first template audit is missing evidence by design. Only its identity is used. In production obtain the audit ID from the protected auditor record. The ID covers the single request and verdict. It can stay the same when the engine changes warning details. Use [release verification](#could-someone-relax-the-rule) for a full receipt fingerprint and approval generation. Both workflows require independent authorization and an atomic final check.
+Expect `audit_verdict: pass` and `eligible: false`. A different plan checked fewer facts. In production the publisher must obtain the current identity and approved plan independently of the draft. Obtain the audit ID from the protected auditor record. The ID covers the single request and verdict. It can stay the same when the engine changes warning details. Use [release verification](#could-someone-relax-the-rule) for a full receipt fingerprint and approval generation. Both workflows require independent authorization and an atomic final check.
