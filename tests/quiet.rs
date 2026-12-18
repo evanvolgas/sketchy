@@ -79,3 +79,65 @@ fn census_has_no_sampling_uncertainty_and_boundaries_fail_closed() {
         assert!(invoke("quiet_audit", q).is_err());
     }
 }
+
+fn expanded(outcomes: &str, quiet: usize, unscored: usize) -> Value {
+    let mut req = json!({"series":"payments","policy_id":"p1","first_tick":0,
+        "outcomes":outcomes,"sample_size":quiet,"unscored_sample_size":unscored});
+    let plan = run(&req);
+    req["draw"] = json!({"seed":"cd".repeat(32),"plan_id":plan["plan_id"]});
+    req
+}
+
+#[test]
+fn missing_scores_and_quiet_ticks_use_their_own_sampling_rates() {
+    let mut req = expanded(&("0".repeat(100) + &"?".repeat(50) + "1111"), 10, 10);
+    let sample = run(&req);
+    let mut ticks = sample["ticks"].as_array().unwrap().clone();
+    assert!(ticks[9].as_u64().unwrap() < 100 && ticks[10].as_u64().unwrap() >= 100);
+    let harmful = [ticks.remove(10), ticks.remove(0)];
+    req["review"] = json!({"sample_id":sample["sample_id"],"cleared":ticks,"harmful":harmful,"flagged_labels":"101?"});
+    let partial = run(&req);
+    assert_eq!(partial["pending_flagged"], 1);
+    assert_eq!(partial["status"], "incomplete");
+    assert!(partial.get("missed_estimate").is_none());
+    req["review"]["flagged_labels"] = json!("1010");
+    let complete = run(&req);
+    assert_eq!(complete["status"], "reviewed");
+    assert_eq!(complete["missed_estimate"], 15.0);
+    // Exact one-sided 97.5% hypergeometric bounds for these groups are 42 and 20.
+    assert_eq!(complete["missed_upper_95"], 62);
+    assert_eq!(complete["recall_lower_95"], 2. / 64.);
+    assert_eq!(complete["precision"], 0.5);
+    for (path, value) in [
+        ("/review/flagged_labels", json!("000")),
+        ("/review/flagged_labels", json!("101x")),
+        ("/review/harmful/0", json!(150)),
+        ("/sample_size", json!(0)),
+        ("/unscored_sample_size", json!(9)),
+        ("/unscored_sample_size", Value::Null),
+    ] {
+        let mut wrong = req.clone();
+        *wrong.pointer_mut(path).unwrap() = value;
+        assert!(invoke("quiet_audit", wrong).is_err(), "{path}");
+    }
+    req["review"]["cleared"].as_array_mut().unwrap().pop();
+    assert!(run(&req).get("recall_lower_95").is_none());
+}
+
+#[test]
+fn full_census_and_undefined_rates_stay_distinct() {
+    for (schedule, q, u, labels, harmful, recall, precision) in [
+        ("??", 0, 2, "", vec![], Value::Null, Value::Null),
+        ("??1", 0, 2, "1", vec![0], json!(0.5), json!(1.0)),
+        ("001", 2, 0, "0", vec![0, 1], json!(0.0), json!(0.0)),
+    ] {
+        let mut req = expanded(schedule, q, u);
+        let sample = run(&req);
+        req["review"] = json!({"sample_id":sample["sample_id"], "flagged_labels":labels,
+          "harmful":harmful,"cleared":(harmful.len()..2).collect::<Vec<_>>()});
+        let result = run(&req);
+        assert_eq!(result["missed_upper_95"], harmful.len());
+        assert_eq!(result["recall_lower_95"], recall);
+        assert_eq!(result["precision"], precision);
+    }
+}

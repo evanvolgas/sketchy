@@ -44,7 +44,7 @@ A warehouse query can return just counts per bucket, though computing them may s
 
 ## What false-positive and false-negative rates should I expect?
 
-There is no validated production rate yet. Start in shadow mode and record missed incidents, false holds, unnecessary pages and time to detection separately. Include promotions, holidays, late inputs and known failures. Check a sample of quiet periods too, or you may never learn about the misses. [Review a rolling budget across jobs](learning.md#can-the-average-hide-a-burst-of-alerts) to catch bursts that a monthly average hides.
+There is no validated production rate yet. Start in shadow mode and record missed incidents, false holds, unnecessary pages and time to detection separately. Include promotions, holidays, late inputs and known failures. [Sample quiet and unscored periods](diagnostics.md#what-if-the-missing-scores-hide-more-failures) to look for misses. [Review a rolling budget across jobs](learning.md#can-the-average-hide-a-burst-of-alerts) to catch bursts that a monthly average hides.
 
 Use `calibrate` to compare detection policies. It treats time outside labeled incidents as clean. Use `route_backtest` to compare notification policies. It requires full label coverage to choose one. Set a hard budget for misses, then compare interruption cost and delay. Set [a holdout](../examples/README.md#would-the-winner-miss-a-shorter-incident) to test the winner on a later period that played no role in selection.
 

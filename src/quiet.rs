@@ -19,6 +19,9 @@ pub struct QuietAudit {
     outcomes: String,
     /// Fix before drawing. At most 2048 and no more than the number of quiet ticks.
     sample_size: usize,
+    /// Include unscored ticks in the missed-harm population. Sample each
+    /// nonempty group at least once, at most 2048 draws in total.
+    unscored_sample_size: Option<usize>,
     draw: Option<Draw>,
     review: Option<Review>,
 }
@@ -35,10 +38,13 @@ struct Draw {
 #[serde(deny_unknown_fields)]
 struct Review {
     sample_id: String,
-    /// Sampled quiet ticks independently confirmed harmful.
+    /// Sampled ticks independently confirmed harmful.
     harmful: Vec<u64>,
-    /// Sampled quiet ticks independently confirmed acceptable. Leave unknowns out.
+    /// Sampled ticks independently confirmed acceptable. Leave unknowns out.
     cleared: Vec<u64>,
+    /// Expanded mode only. One label per flagged tick in order, 1 harmful,
+    /// 0 cleared, ? unknown. Unknown flags prevent performance estimates.
+    flagged_labels: Option<String>,
 }
 
 // Hypergeometric CDF. Start at a mode and walk outwards by adjacent
@@ -69,17 +75,49 @@ fn cdf(pop: usize, bad: usize, n: usize, x: usize) -> f64 {
 
 // Retain the largest population count consistent with the lower tail.
 // Include numerical near ties on the conservative side.
-fn upper(pop: usize, n: usize, x: usize) -> usize {
+fn upper(pop: usize, n: usize, x: usize, tail: f64) -> usize {
     let (mut lo, mut hi) = (x, pop - n + x);
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        if cdf(pop, mid, n, x) >= 0.05 - 1e-10 {
+        if cdf(pop, mid, n, x) >= tail - 1e-10 {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
     lo
+}
+
+// A zero-size draw is valid only for an empty group. Census counts
+// contribute no sampling uncertainty to the simultaneous upper bound.
+#[derive(Clone, Copy)]
+struct Group {
+    size: usize,
+    draws: usize,
+}
+
+impl Group {
+    fn valid(self) -> bool {
+        self.draws <= self.size && (self.size == 0 || self.draws > 0)
+    }
+
+    fn estimate(self, hits: usize) -> f64 {
+        hits as f64 * self.size as f64 / self.draws.max(1) as f64
+    }
+}
+
+fn missed_upper(groups: [Group; 2], hits: [usize; 2]) -> usize {
+    let uncertain = groups.iter().filter(|g| g.draws < g.size).count();
+    let tail = 0.05 / uncertain.max(1) as f64;
+    groups
+        .into_iter()
+        .zip(hits)
+        .map(|(g, x)| upper(g.size, g.draws, x, tail))
+        .sum()
+}
+
+fn ratio(part: usize, total: usize) -> Option<f64> {
+    (total > 0).then(|| part as f64 / total as f64)
 }
 
 impl QuietAudit {
@@ -101,12 +139,26 @@ impl QuietAudit {
             "supply 1..100000 consecutive decisions using 0, 1 or ?"
         );
         let quiet = self.outcomes.matches('0').count();
+        let unscored = self.outcomes.matches('?').count();
+        let flags = length - quiet - unscored;
         let n = self.sample_size;
+        let expanded = self.unscored_sample_size.is_some();
+        let extra = self.unscored_sample_size.unwrap_or(0);
+        let groups = [
+            Group {
+                size: quiet,
+                draws: n,
+            },
+            Group {
+                size: if expanded { unscored } else { 0 },
+                draws: extra,
+            },
+        ];
         ensure!(
-            (1..=quiet.min(2048)).contains(&n),
-            "sample 1..2048 quiet ticks without replacement"
+            groups.iter().all(|g| g.valid()) && (1..=2048).contains(&n.saturating_add(extra)),
+            "sample each included nonempty group without replacement, 1..2048 ticks total"
         );
-        let plan = digest((
+        let original = digest((
             "quiet-audit-v1",
             &self.series,
             &self.policy_id,
@@ -114,13 +166,29 @@ impl QuietAudit {
             &self.outcomes,
             n,
         ))?;
+        let plan = if expanded {
+            digest(("stratified-audit-v1", original, extra))?
+        } else {
+            original
+        };
         let mut report = json!({"status":"planned","plan_id":plan,"quiet":quiet,
-            "unscored":self.outcomes.matches('?').count(),"reviews":self.outcomes.matches('1').count(),
+            "unscored":unscored,"reviews":flags,
             "sample_size":n,"series":self.series,"policy_id":self.policy_id,"first_tick":self.first_tick,
             "scope":"Harmful quiet ticks on this timeline only. Requires one independent random draw and accurate labels. No inference about unscored ticks, future windows or incident recall."});
+        if expanded {
+            report["unscored_sample_size"] = json!(extra);
+            report["scope"] = json!(
+                "Harmful ticks on this fixed schedule. Requires one random draw per group, accurate labels and review of every flag. No inference about distinct incidents or future windows."
+            );
+        }
         let Some(draw) = self.draw else {
             ensure!(self.review.is_none(), "a review requires the original draw");
-            report["if_none_found_upper_95"] = json!(upper(quiet, n, 0));
+            let key = if expanded {
+                "if_none_found_missed_upper_95"
+            } else {
+                "if_none_found_upper_95"
+            };
+            report[key] = json!(missed_upper(groups, [0, 0]));
             return Ok(report);
         };
         ensure!(draw.plan_id == plan, "different sampling plan");
@@ -137,19 +205,25 @@ impl QuietAudit {
         let hash = Sha256::new()
             .chain_update(plan.as_bytes())
             .chain_update(draw.seed.as_bytes());
-        let mut ranked = self
-            .outcomes
-            .match_indices('0')
-            .map(|(index, _)| {
-                let tick = self.first_tick + index as u64;
-                (
-                    hash.clone().chain_update(tick.to_be_bytes()).finalize(),
-                    tick,
-                )
-            })
-            .collect::<Vec<_>>();
-        ranked.select_nth_unstable(n - 1);
-        let ticks = ranked[..n].iter().map(|r| r.1).collect::<BTreeSet<_>>();
+        let mut ticks = BTreeSet::new();
+        for (marker, size) in [('0', n), ('?', extra)] {
+            if size == 0 {
+                continue;
+            }
+            let mut ranked = self
+                .outcomes
+                .match_indices(marker)
+                .map(|(index, _)| {
+                    let tick = self.first_tick + index as u64;
+                    (
+                        hash.clone().chain_update(tick.to_be_bytes()).finalize(),
+                        tick,
+                    )
+                })
+                .collect::<Vec<_>>();
+            ranked.select_nth_unstable(size - 1);
+            ticks.extend(ranked[..size].iter().map(|r| r.1));
+        }
         let id = digest(("quiet-sample-v1", plan, draw.seed, &ticks))?;
         report["sample_id"] = json!(id);
         report["status"] = json!("drawn");
@@ -166,12 +240,49 @@ impl QuietAudit {
         report["harmful"] = json!(misses);
         report["cleared"] = json!(labels.cleared.len());
         report["pending"] = json!(remaining.len());
-        report["possible_harmful"] = json!([misses, quiet - labels.cleared.len()]);
-        if remaining.is_empty() {
+        report["possible_harmful"] = json!([misses, quiet + groups[1].size - labels.cleared.len()]);
+        report["status"] = json!("incomplete");
+        if !expanded {
+            ensure!(
+                labels.flagged_labels.is_none(),
+                "flagged labels require unscored_sample_size"
+            );
+            if remaining.is_empty() {
+                report["status"] = json!("reviewed");
+                report["upper_95"] = json!(upper(quiet, n, misses, 0.05));
+            }
+            return Ok(report);
+        }
+
+        let flagged = labels.flagged_labels.as_deref().unwrap_or("");
+        ensure!(
+            labels.flagged_labels.is_none()
+                || (flagged.len() == flags
+                    && flagged.bytes().all(|b| matches!(b, b'0' | b'1' | b'?'))),
+            "flagged_labels needs one 0, 1 or ? per flagged tick in order"
+        );
+        let caught = flagged.matches('1').count();
+        let cleared = flagged.matches('0').count();
+        let unknown = flags - caught - cleared;
+        let skipped = labels
+            .harmful
+            .iter()
+            .filter(|&&tick| self.outcomes.as_bytes()[(tick - self.first_tick) as usize] == b'?')
+            .count();
+        let hits = [misses - skipped, skipped];
+        report["harmful_quiet_sample"] = json!(hits[0]);
+        report["harmful_unscored_sample"] = json!(hits[1]);
+        report["harmful_flagged"] = json!(caught);
+        report["cleared_flagged"] = json!(cleared);
+        report["pending_flagged"] = json!(unknown);
+        if remaining.is_empty() && unknown == 0 {
+            let limit = missed_upper(groups, hits);
             report["status"] = json!("reviewed");
-            report["upper_95"] = json!(upper(quiet, n, misses));
-        } else {
-            report["status"] = json!("incomplete");
+            report["missed_estimate"] =
+                json!(groups[0].estimate(hits[0]) + groups[1].estimate(hits[1]));
+            report["missed_upper_95"] = json!(limit);
+            report["recall_lower_95"] = json!(ratio(caught, caught + limit));
+            report["precision"] = json!(ratio(caught, flags));
         }
         Ok(report)
     }

@@ -108,7 +108,7 @@ operations! {
     "release_observation": crate::observation::ReleaseObservation =>
         "Check a single-output audit against scheduled and visible release identities. Return one routing observation. No publication, writes or messages.",
     "quiet_audit": crate::quiet::QuietAudit =>
-        "Plan and replay one random sample of quiet ticks. Bound harmful quiet ticks after independent review. No automatic labeling, approval or future guarantee.",
+        "Sample quiet ticks to audit misses. Include unscored_sample_size to sample missing scores separately and review every flag. Fixed timeline only. No approval or future guarantee.",
     "route_backtest": crate::attention::Backtest =>
         "Compare interruption costs and missed pages. Use holdout to test the earlier winner on later closes. Incomplete labels prevent selection.",
     "dbt_review": crate::dbt::Review =>

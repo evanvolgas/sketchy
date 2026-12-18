@@ -139,3 +139,29 @@ echo "$draw" | jq --argjson s "$sample" \
 Expect one confirmed miss and a **one-sided 95% upper confidence bound of 38** harmful ticks among the 100 quiet ones. Even zero misses in this sample would give an upper bound of 24. These bounds concern this fixed population. They say nothing about the 50 unscored ticks, recall across distinct incidents or future behavior.
 
 Use up to 100,000 scheduled ticks and sample up to 2,048 quiet ones. Sketchy samples without replacement by seeded priority. It inverts the [hypergeometric lower tail](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/Hypergeometric.html), retaining the largest count with tail probability at least 0.05, including a conservative numerical margin of 1e−10 in probability. At a very close boundary this can allow one additional possible miss. This assumes a single unbiased draw and accurate labels. Omit unknowns from both lists. An incomplete review gives the range still possible and withholds `upper_95`. The planning number `if_none_found_upper_95` assumes every sampled tick clears.
+
+### What if the missing scores hide more failures?
+
+Add `unscored_sample_size` to the plan to audit the whole schedule. Review every flagged tick. Draw separately from the quiet and unscored groups. Keep the same definition of harm across all three groups, including data discarded before scoring. Preserve a row in the schedule for every expected tick. An omitted tick has no chance of being sampled.
+
+Here 100 quiet ticks come first, followed by 50 unscored ticks and four flags. The sample contains ten ticks from each of the first two groups. For this exercise assume the first sampled tick in each group was harmful. Of the four flags, two were real problems.
+
+```sh
+all=$(jq -n '{series:"orders", policy_id:"closeout-43", first_tick:1,
+  outcomes:(("0"*100)+("?"*50)+"1111"), sample_size:10, unscored_sample_size:10}')
+id=$(echo "$all" | "$sk" call quiet_audit | jq -er .plan_id)
+draw=$(echo "$all" | jq --arg id "$id" --arg seed "$(openssl rand -hex 32)" \
+  '.draw={plan_id:$id,seed:$seed}')
+sample=$(echo "$draw" | "$sk" call quiet_audit)
+echo "$draw" | jq --argjson s "$sample" '
+  [$s.ticks[0],$s.ticks[10]] as $bad |
+  .review={sample_id:$s.sample_id,harmful:$bad,cleared:($s.ticks-$bad),flagged_labels:"1010"}' |
+  "$sk" call quiet_audit |
+  jq '{status, precision, missed_estimate, missed_upper_95, recall_lower_95}'
+```
+
+Half the flags were harmful, so precision is 50%. The sampled quiet miss represents 10 ticks. The unscored miss represents 5. The [weighted estimate](https://pages.stat.wisc.edu/~wahba/ftp1/copss13.pdf#page=439) is **15 missed harmful ticks**. With this little evidence the 95% upper bound is 62. Two true flags give a lower bound of 2 / (2 + 62), or **3.125%**, on the fraction of harmful ticks flagged. These numbers describe this fixed timeline. Multiple ticks may belong to one incident.
+
+* Use a positive sample size for each nonempty group and zero for an empty group. Draw 1–2,048 ticks total. `ticks` combines both samples in chronological order. `flagged_labels` follows only the flagged ticks, in order. Use `1` for harmful, `0` for cleared and `?` for unknown.
+* `pending` and `pending_flagged` must both reach zero before estimates appear. Undefined ratios return null. Sampling weights correct for different sampling rates. They cannot fix inaccurate labels or a missing population.
+* Sketchy adds simultaneous upper bounds on missed counts. It [splits the 5% error allowance](https://www.itl.nist.gov/div898/handbook/prc/section4/prc473.htm) across groups sampled only in part. Fully reviewed groups contribute their exact counts. Even an upper bound of zero can miss a hidden error when the sample excludes some ticks. Repeated draws or stopping once a result looks acceptable invalidate the stated coverage.
