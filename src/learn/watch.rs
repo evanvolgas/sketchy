@@ -185,6 +185,8 @@ impl Batch {
 #[serde(deny_unknown_fields)]
 pub struct Query {
     name: String,
+    /// Candidate watch on the same input. Requires incidents and both endpoints.
+    compare_to: Option<String>,
     /// Omit both endpoints for the latest 30 recorded ticks.
     first: Option<u64>,
     /// Inclusive. Read at most 2048 consecutive recorded ticks.
@@ -208,26 +210,10 @@ impl Query {
             (Some(a), Some(b)) if origin < a && a <= b && b <= through && b - a < 2048 => (a, b),
             _ => anyhow::bail!("use an explicit recorded range of 1..2048 ticks for review"),
         };
-        let mut stmt = tx.prepare(
-            "SELECT entry FROM watch_ticks WHERE name=?1 AND tick BETWEEN ?2 AND ?3 ORDER BY tick",
-        )?;
-        let mut cursor = stmt.query(params![
-            self.name,
-            i64::try_from(first)?,
-            i64::try_from(last)?
-        ])?;
-        let mut entries = Vec::new();
-        while let Some(row) = cursor.next()? {
-            let entry: Entry = serde_json::from_str(&row.get::<_, String>(0)?)?;
-            ensure!(
-                entry.tick == first + entries.len() as u64,
-                "watch tick mismatch"
-            );
-            entries.push(entry);
-        }
+        let (entries, fingerprints) = range(&tx, &self.name, first, last)?;
         ensure!(
-            entries.len() as u64 == last + 1 - first,
-            "watch history incomplete"
+            self.compare_to.is_none() || self.incidents.is_some(),
+            "watch comparison requires reviewed incidents"
         );
         let mut result = json!({"name":self.name,"series":model.policy.series,"shadow_only":true,"through_tick":through,
             "origin":origin,"budget":model.budget,"costs":model.costs,"entries":entries});
@@ -239,8 +225,52 @@ impl Query {
                 max_misses: model.budget.max_misses,
                 costs: model.costs,
             };
+            if let Some(other) = self.compare_to {
+                validate_name(&other)?;
+                ensure!(self.name != other, "choose a different candidate watch");
+                let (_, candidate) = load(&tx, &other)?;
+                candidate.reference.restore(&candidate.policy)?;
+                let (alternate, ids) = range(&tx, &other, first, last)?;
+                ensure!(
+                    ids == fingerprints,
+                    "watch inputs differ in the requested interval"
+                );
+                let mut trial = super::trial::compare(
+                    &feedback,
+                    &model.policy,
+                    &entries,
+                    &candidate.policy,
+                    &alternate,
+                )?;
+                trial["name"] = json!(self.name);
+                trial["compare_to"] = json!(other);
+                return Ok(trial);
+            }
             result["review"] = json!(feedback.review(&model.policy, &entries)?);
         }
         Ok(result)
     }
+}
+
+fn range(db: &Connection, name: &str, first: u64, last: u64) -> Result<(Vec<Entry>, Vec<String>)> {
+    let mut stmt = db.prepare(
+        "SELECT entry,fingerprint FROM watch_ticks WHERE name=?1 AND tick BETWEEN ?2 AND ?3 ORDER BY tick",
+    )?;
+    let mut cursor = stmt.query(params![name, i64::try_from(first)?, i64::try_from(last)?])?;
+    let mut entries = Vec::new();
+    let mut fingerprints = Vec::new();
+    while let Some(row) = cursor.next()? {
+        let entry: Entry = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        ensure!(
+            entry.tick == first + entries.len() as u64,
+            "watch tick mismatch"
+        );
+        entries.push(entry);
+        fingerprints.push(row.get(1)?);
+    }
+    ensure!(
+        entries.len() as u64 == last + 1 - first,
+        "watch history incomplete"
+    );
+    Ok((entries, fingerprints))
 }

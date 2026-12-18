@@ -78,6 +78,31 @@ echo '{"name":"orders.price","first":140,"last":140,
 
 The review uses the original decisions, budget and costs. It never writes labels or retrains. Choose an interval long enough to include the events and the budget span. Store the file privately. It contains the frozen model, a fingerprint per input and per-tick measurements. Disk use grows with history. Use signed 64-bit nonnegative ticks. See [read-only access from MCP and HTTP](api.md#shadow-history).
 
+## Would a refit hide a failure?
+
+A new baseline might treat a recurring error as ordinary. Simulate that by moving 12 low-priced orders into the missing bucket every day of the original history. Then give both fits the same future day with 12 missing prices. An independent check confirmed this was a failure.
+
+```sh
+jq '.history |= map(.bins[0] -= 12 | .nulls += 12)' "$work/history.json" |
+  "$sk" call learn > "$work/refit.json"
+jq -n --slurpfile a "$work/fit.json" --slurpfile b "$work/refit.json" '{
+  current: ($a[0] | {policy, reference}),
+  candidate: ($b[0] | {policy, reference}),
+  windows: [{series: $a[0].policy.series, layout: $a[0].policy.layout,
+    tick: 140, complete: true, bins: [708,480], nulls: 12, invalid: 0}],
+  feedback: {incidents: [{first: 140, last: 140, signal: "nulls"}]}}' |
+  "$sk" call shadow_trial | jq '{incident_changes, cost_change, evidence_limits}'
+```
+
+Expect `newly_missed: [140]`. The candidate missed a failure the original caught. One day says nothing about clean weeks. A real comparison needs independently reviewed future data. Include promotions, late deliveries and quiet periods.
+
+- Align the checkpoints first. Advance an older fit with `shadow` through the end of the newer fit’s history. Use one series, layout, set of signals and review budget.
+- `incident_changes` lists incident start ticks. Negative `cost_change` means the candidate cost less on this interval. Check newly missed events and each policy’s blockers even if total cost improved.
+- `clean_time` compares only confirmed clean ticks with every signal supported on both sides. Quiet ticks had neither an active incident nor a review. A negative `quiet_change` means more interruptions or reviews.
+- To compare stored decisions, give `watch read` a `compare_to` watch name alongside `name`, `first`, `last` and `incidents`. Sketchy checks the stored input fingerprints and uses the first watch’s costs and budget for both.
+
+Neither comparison changes a policy. The rolling interruption count starts at the first reviewed tick. Recheck the full interval across batch boundaries to find bursts spanning two batches.
+
 ## Use your own data
 
 - **Numeric CSV** — Run `"$sk" learn-csv orders.price day price orders.csv`. Use a header and sort by consecutive unsigned integer days. Each row is one order. The command picks quantile boundaries from the first half only. An optional final JSON file supplies settings such as `{"budget_ticks":24,"max_false_opens":1}`. Limits are one million rows and 64 MiB.

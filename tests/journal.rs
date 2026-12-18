@@ -296,3 +296,42 @@ fn watch_retries_preserve_the_checkpoint_and_review_across_batches() {
     changed["policy"]["period"] = json!(1);
     assert!(watch::init(&tmp.0, "other", changed).is_err());
 }
+
+#[test]
+fn a_watched_trial_requires_identical_profiles_and_uses_the_incumbent_budget() {
+    use sketchy::{demo::learning_request, learn::watch, operations::invoke};
+    let tmp = Temp::path("trial");
+    let req = learning_request();
+    let fit = invoke("learn", req.clone()).unwrap();
+    let mut window = req["history"][0].clone();
+    window["tick"] = json!(140);
+    window["complete"] = json!(true);
+    window["series"] = req["series"].clone();
+    window["layout"] = req["layout"].clone();
+    for (name, extra) in [("current", 0), ("same", 0), ("different", 1)] {
+        let mut model = fit.clone();
+        if name != "current" {
+            model["costs"]["miss"] = json!(0.5);
+        }
+        watch::init(&tmp.0, name, model).unwrap();
+        let mut w = window.clone();
+        w["nulls"] = json!(w["nulls"].as_u64().unwrap() + extra);
+        serde_json::from_value::<watch::Batch>(json!({"windows":[w]}))
+            .unwrap()
+            .append(&tmp.0, name)
+            .unwrap();
+    }
+    let read = |args| {
+        serde_json::from_value::<watch::Query>(args)
+            .unwrap()
+            .read(&tmp.0)
+    };
+    let mut args = json!({"name":"current","compare_to":"same","first":140,"last":140});
+    assert!(read(args.clone()).is_err());
+    args["incidents"] = json!([{"first":140,"last":140}]);
+    let report = read(args.clone()).unwrap();
+    assert_eq!(report["candidate"]["cost"], 50.);
+    assert_eq!(report["cost_change"], 0.);
+    args["compare_to"] = json!("different");
+    assert!(read(args).is_err());
+}

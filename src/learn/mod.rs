@@ -5,6 +5,7 @@ mod inject;
 mod replay;
 mod season;
 mod shadow;
+mod trial;
 #[cfg(feature = "history")]
 pub mod watch;
 
@@ -19,6 +20,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 pub use shadow::Shadow;
+pub use trial::Trial;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

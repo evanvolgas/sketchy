@@ -424,3 +424,85 @@ fn feedback_distinguishes_a_new_signal_from_a_fresh_incident() {
     assert!(missed["detected_at"].is_null());
     assert_eq!(review["outcomes"][2]["supported_ticks"], 0);
 }
+
+#[test]
+fn a_cheaper_candidate_does_not_hide_new_misses() {
+    let current = learn(steady());
+    let mut req = steady();
+    for tick in 0..140 {
+        spike(&mut req, tick, 10);
+    }
+    let candidate = learn(req);
+    let arm = |fit: &Value| json!({"policy":fit["policy"],"reference":fit["reference"]});
+    let windows = (140..170)
+        .map(|tick| {
+            json!({"series":"orders","layout":current["policy"]["layout"],"tick":tick,
+        "complete":true,"bins":[690,300],"nulls":10,"invalid":0})
+        })
+        .collect::<Vec<_>>();
+    let mut args = json!({"current":arm(&current),"candidate":arm(&candidate),"windows":windows,
+        "feedback":{"incidents":[{"first":140,"last":140,"signal":"nulls"}],"costs":{"miss":5.,"false_open":1.,"late_tick":0.25,"false_active_tick":1.}}});
+    let result = invoke("shadow_trial", args.clone()).unwrap();
+    assert_eq!(result["current"]["matched"], 1);
+    assert_eq!(result["candidate"]["missed"], 1);
+    assert_eq!(result["cost_change"], -24.);
+    assert_eq!(result["clean_time"]["quiet_change"], 29);
+    assert_eq!(result["clean_time"]["current"]["overlap"], 29);
+    assert_eq!(result["clean_time"]["joint_supported"], 29);
+    assert_eq!(
+        result["evidence_limits"],
+        json!(["too_few_supported_clean_ticks"])
+    );
+    assert_eq!(result["incident_changes"]["newly_missed"], json!([140]));
+    assert_eq!(
+        result["candidate"]["blockers"],
+        json!(["miss_budget_exceeded"])
+    );
+    assert_eq!(result["next_references"]["candidate"]["through_tick"], 169);
+    assert_eq!(result["shadow_only"], true);
+    args["feedback"]["incidents"] = json!([]);
+    args["windows"].as_array_mut().unwrap().truncate(5);
+    assert_eq!(
+        invoke("shadow_trial", args.clone()).unwrap()["evidence_limits"],
+        json!([
+            "no_reviewed_failures",
+            "no_full_supported_budget_span",
+            "too_few_supported_clean_ticks"
+        ])
+    );
+    let feedback = args.as_object_mut().unwrap().remove("feedback").unwrap();
+    assert!(invoke("shadow_trial", args.clone()).is_err());
+    args["feedback"] = feedback;
+    args["candidate"]["reference"] = result["next_references"]["candidate"].clone();
+    assert!(invoke("shadow_trial", args.clone()).is_err());
+    let mut req = steady();
+    req["signals"] = json!(["volume"]);
+    args["candidate"] = arm(&learn(req));
+    assert!(invoke("shadow_trial", args).is_err());
+}
+
+#[test]
+fn compare_only_ticks_both_policies_could_score() {
+    let mut req = steady();
+    req["period"] = json!(7);
+    let a = learn(req.clone());
+    req["min_rows"] = json!(400);
+    let b = learn(req);
+    let arm = |f: &Value| json!({"policy":f["policy"],"reference":f["reference"]});
+    let windows=(140..210).map(|tick| {
+        let bins=if tick%7==3 {[140,60]} else {[700,300]};
+        json!({"series":"orders","tick":tick,"bins":bins,"nulls":0,"invalid":0,"complete":true,"layout":a["policy"]["layout"]})
+    }).collect::<Vec<_>>();
+    let result=invoke("shadow_trial",json!({"current":arm(&a),"candidate":arm(&b),"windows":windows,"feedback":{"incidents":[]}})).unwrap();
+    assert_eq!(result["current"]["unsupported_ticks"], 0);
+    assert_eq!(result["candidate"]["unsupported_ticks"], 10);
+    assert_eq!(result["clean_time"]["owner_clean"], 70);
+    assert_eq!(result["clean_time"]["joint_supported"], 60);
+    assert_eq!(result["clean_time"]["quiet_change"], 0);
+    assert!(
+        result["evidence_limits"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("incomplete_clean_cycle"))
+    );
+}

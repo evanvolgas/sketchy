@@ -81,8 +81,8 @@ pub(super) struct Feedback {
 #[derive(Serialize, serde::Deserialize)]
 pub(super) struct Entry {
     pub tick: u64,
-    status: String,
-    incident: bool,
+    pub status: String,
+    pub incident: bool,
     transition: Option<String>,
     signals: Vec<Observation>,
 }
@@ -96,6 +96,12 @@ struct Observation {
     urgent: bool,
     active: bool,
     transition: Option<String>,
+}
+
+impl Entry {
+    pub fn supported(&self, policy: &Policy) -> bool {
+        self.signals.len() == policy.rules.len() && self.signals.iter().all(|s| s.value.is_some())
+    }
 }
 
 impl From<&crate::Decision> for Entry {
@@ -123,7 +129,7 @@ impl From<&crate::Decision> for Entry {
 }
 
 impl Feedback {
-    pub fn review(self, policy: &Policy, decisions: &[Entry]) -> Result<Score> {
+    pub fn review(&self, policy: &Policy, decisions: &[Entry]) -> Result<Score> {
         super::validate_budget(self.budget_ticks, self.costs)?;
         let labels = &self.incidents;
         anyhow::ensure!(
@@ -197,12 +203,12 @@ impl State {
 }
 
 #[derive(Clone, Default, Serialize)]
-struct Coverage {
-    unsupported_ticks: usize,
+pub(super) struct Coverage {
+    pub unsupported_ticks: usize,
     supported_background_ticks: usize,
     supported_background_phases: usize,
     longest_supported_run: usize,
-    full_budget_span: bool,
+    pub full_budget_span: bool,
 }
 
 impl Coverage {
@@ -299,12 +305,12 @@ pub(super) struct Score {
     matched: usize,
     pub missed: usize,
     delay_ticks: u64,
-    unmatched_opens: usize,
+    pub unmatched_opens: usize,
     peak_unmatched_opens: usize,
     background_active_ticks: usize,
-    background_ticks: usize,
+    pub background_ticks: usize,
     #[serde(flatten)]
-    coverage: Coverage,
+    pub coverage: Coverage,
     review_ticks: usize,
     pub cost: f64,
     #[serde(skip_serializing_if = "Option::is_none")]

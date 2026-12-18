@@ -103,6 +103,8 @@ operations! {
         "Learn seasonal thresholds from trusted count history and a budget, then challenge the frozen choice on later windows. Shadow use only. Check status and blockers.",
     "shadow": crate::learn::Shadow =>
         "Score subsequent windows with a learned policy and its exact frozen reference. Read only. Include every tick after reference.through_tick.",
+    "shadow_trial": crate::learn::Trial =>
+        "Compare two frozen policies on identical reviewed windows. Inspect newly missed incidents, timing, interruptions and cost. No automatic policy changes or delivery.",
     "release_observation": crate::observation::ReleaseObservation =>
         "Check a single-output audit against scheduled and visible release identities. Return one routing observation. No publication, writes or messages.",
     "route_backtest": crate::attention::Backtest =>
