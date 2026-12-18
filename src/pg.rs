@@ -56,6 +56,8 @@ pub struct Job {
     published_rows: Option<u64>,
     history: String,
     training: Vec<History>,
+    /// Optional independently retained fingerprint of the exact comparison profiles.
+    approved_reference_digest: Option<String>,
     ledger: String,
     ledger_guard: Option<ledger::Guard>,
     key_column: String,
@@ -197,6 +199,15 @@ impl Job {
                 && self.tick <= i64::MAX as u64,
             "invalid training ticks"
         );
+        if let Some(pin) = &self.approved_reference_digest {
+            ensure!(
+                pin.len() == 64
+                    && pin
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "approved_reference_digest must contain 64 lowercase hex characters"
+            );
+        }
         ensure!(
             self.expected_rows <= 100_000,
             "key/value pilot draft limit is 100000 rows"
@@ -214,13 +225,18 @@ impl Job {
             json!({"model":p.model,"tests":tests,"database":p.database,"schema":p.schema,
             "alias":p.alias,"compiled_sha256":p.compiled_sha256})
         });
+        // A rolling policy can move forward. Selecting different history for
+        // the same draft requires a new approval, even on the same relation.
+        let lags: Vec<_> = self.training.iter().map(|h| self.tick - h.tick).collect();
         let base = crate::wap::digest((
-            "sketchy-pg-policy-v1",
+            "sketchy-pg-policy-v2",
             &self.contract,
             &self.database,
             &self.role,
             &self.ledger,
             &self.history,
+            lags,
+            &self.approved_reference_digest,
             &self.published,
             &self.key_column,
             &self.tick_column,
@@ -424,6 +440,12 @@ impl Job {
         };
         let history =
             collect_history(&tx, p, &self.tick_column, &self.history, &self.training).await?;
+        let reference_digest =
+            crate::wap::digest(("sketchy-pg-reference-v1", &history, &published))?;
+        let reference_matches = self
+            .approved_reference_digest
+            .as_ref()
+            .map(|v| v == &reference_digest);
         let control = match &self.ledger_guard {
             Some(g) => Some(g.inspect(&tx, &self.ledger, &t, tick, ledger_rows).await?),
             None => None,
@@ -474,10 +496,20 @@ impl Job {
             profiles,
         };
         let mut scoped = audit.run()?;
+        if reference_matches == Some(false) {
+            scoped
+                .holds
+                .push("comparison profiles differ from the approved reference".into());
+            if scoped.verdict == "pass" {
+                scoped.verdict = "hold";
+            }
+        }
         scoped.identity.policy_digest = policy_digest;
         scoped.audit_id = crate::wap::digest((
-            "sketchy-pg-audit-v2",
+            "sketchy-pg-audit-v3",
             &scoped.audit_id,
+            scoped.verdict,
+            &reference_digest,
             &scoped.identity,
             &self.candidate,
             self.attempt_id,
@@ -498,6 +530,7 @@ impl Job {
         }
         let mut receipt = serde_json::to_value(scoped)?;
         receipt["collection"] = json!({"attempt_id":self.attempt_id,"database":self.database,"role":self.role,"relation":self.candidate,"ledger_rows":ledger_rows,"ledger":self.ledger,"history":self.history,"published":self.published,
+            "training":self.training, "reference_digest":reference_digest, "reference_matches":reference_matches,
             "checks":audit.checks,"differences":differences,"read_only":true,"dbt":dbt});
         if let Some(status) = control {
             receipt["collection"]["ledger_status"] = serde_json::to_value(status)?;

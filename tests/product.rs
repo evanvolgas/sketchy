@@ -82,6 +82,19 @@ fn collector_authority_covers_scope_and_independent_test_set() {
         job.policy_digest(Some(&serde_json::from_value(p.clone()).unwrap()))
     };
     let approved = digest(&spec, &policy).unwrap();
+    let mut rolling = spec.clone();
+    rolling["tick"] = json!(43);
+    rolling["training"] = json!([{"tick":41,"expected_rows":998},{"tick":42,"expected_rows":999}]);
+    assert_eq!(approved, digest(&rolling, &policy).unwrap());
+    rolling["training"][0]["tick"] = json!(40);
+    assert_ne!(approved, digest(&rolling, &policy).unwrap());
+    rolling["training"] = spec["training"].clone();
+    assert_ne!(approved, digest(&rolling, &policy).unwrap());
+    rolling["tick"] = json!(42);
+    rolling["approved_reference_digest"] = json!("a".repeat(64));
+    assert_ne!(approved, digest(&rolling, &policy).unwrap());
+    rolling["approved_reference_digest"] = json!("bad pin");
+    assert!(digest(&rolling, &policy).is_err());
     policy["invocation_id"] = json!("test-two");
     policy["tests"].as_array_mut().unwrap().reverse();
     assert_eq!(approved, digest(&spec, &policy).unwrap());

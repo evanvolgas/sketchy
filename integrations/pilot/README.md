@@ -39,6 +39,16 @@ The swap shows `wrong_values: 2`, zero net change and 200 cents of absolute diff
 - Independently approve the policy from `sketchy pg-policy job.json required-tests.json`. A new dbt schema changes the digest. Keep the read-only `SKETCHY_PG_DSN` private and use verified TLS outside loopback.
 - The rehearsal succeeds when expectations match. In a pipeline, capture each `pg-audit` exit status before formatting JSON. **Stop on any nonzero exit.** Only a separate [publisher](../postgres/README.md) can promote the sealed revision after rechecking the attempt, policy, digest and base generation.
 
+## Can a job choose a more convenient baseline?
+
+The PostgreSQL policy includes the distance from the draft to **each training tick**, in order. With a draft at 42, training ticks 40 and 41 mean "the two previous windows". Moving all three ticks forward together preserves that rule. Skipping a date or quietly adding an older one changes the policy digest.
+
+**Upgrade** — Previous PostgreSQL digests omit this rule. Recompute `pg-policy` from the independently reviewed job and test policy, rotate the approval and run a new audit. An older approval cannot validate a new receipt.
+
+A schedule alone allows the contents of a historical window to change. For a fixed comparison, supply `approved_reference_digest` in the job **before** approving its policy. Obtain the 64-character lowercase hex value from `collection.reference_digest` on a trusted, independently checked run against the intended snapshots. Never copy it from the draft under review. The digest covers the ordered training profiles and, for replacements, the prior published profile. It includes ticks, layouts and counts. Changing values inside the same bins can preserve this fingerprint.
+
+Read `collection.training` for the requested dates and row totals. A null `collection.reference_matches` means the comparison profiles were unpinned. A mismatch holds an otherwise passing release. Dropping the pin changes the policy and requires approval again. Exact pins need renewal when the reference rolls. Protect the history source and keep immutable snapshots for replay.
+
 ## What if the ledger arrives late?
 
 By default the job must establish readiness. For a separately refreshed ledger, add this field to the job before approving the policy.

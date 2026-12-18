@@ -128,6 +128,23 @@ echo "Guard refused the weaker test agreement and kept the prior release visible
 jq '.tests |= reverse' "$valid/policy.json" > "$work/reordered.json"
 [[ $(approved "$valid") == "$("$SKETCHY_BIN" pg-policy "$valid/job.json" "$work/reordered.json" | jq -er .policy_digest)" ]]
 
+# Preserve the row count and change a single historical bin after approval.
+# Only this disposable fixture uses the preceding run as a trusted reference.
+jq --slurpfile baseline "$work/valid.json" '
+  .approved_reference_digest=$baseline[0].collection.reference_digest' \
+  "$valid/job.json" > "$work/frozen-job.json"
+audit frozen pass "$valid" "$valid/policy.json" "$work/frozen-job.json"
+differs valid frozen
+jq -e '.collection.reference_matches==true' "$work/frozen.json" >/dev/null
+sql "UPDATE input.history SET price_cents=1500 WHERE window_id=40 AND order_id=1"
+control refreshed pass
+audit history-change hold "$valid" "$valid/policy.json" "$work/frozen-job.json"
+jq -e --slurpfile frozen "$work/frozen.json" '
+  .identity.policy_digest==$frozen[0].identity.policy_digest and
+  .collection.reference_matches==false and any(.holds[];contains("approved reference"))' \
+  "$work/history-change.json" >/dev/null
+sql "UPDATE input.history SET price_cents=100 WHERE window_id=40 AND order_id=1"
+
 # Keep dbt run evidence separate from the stable policy.
 scratch="$work/artifacts"
 mkdir "$scratch"

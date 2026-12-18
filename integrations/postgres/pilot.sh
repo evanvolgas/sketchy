@@ -39,7 +39,7 @@ CREATE ROLE auditjob LOGIN PASSWORD :'secret' IN ROLE sk_observer;
 ALTER ROLE auditjob SET default_transaction_read_only = on;
 REVOKE TEMPORARY ON DATABASE postgres FROM PUBLIC;
 SQL
-approved=c4efd531f959793526ecfc3fd9b526921d163d244b8445b36e70a34fdb190a0e
+approved=836c70388d222491fcaee42a09660a73cb6f46c79574ea48e4564e044b0e8ac8
 query -c "SET SESSION AUTHORIZATION sk_authority; SELECT sk_guard.bootstrap('orders','day42','old',8,'$approved',300)" >/dev/null
 
 # Fixture-only, fixed names. The observer inherits no permission to record a decision or publish.
