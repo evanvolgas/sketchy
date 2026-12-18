@@ -48,6 +48,14 @@ There is no validated production rate yet. Start in shadow mode and record misse
 
 Use `calibrate` to compare detection policies. It treats time outside labeled incidents as clean. Use `route_backtest` to compare notification policies. It requires full label coverage to choose one. Set a hard budget for misses, then compare interruption cost and delay. Set [a holdout](../examples/README.md#would-the-winner-miss-a-shorter-incident) to test the winner on a later period that played no role in selection.
 
+## Why does a sample give a lower bound on recall?
+
+Imagine 2,000 scheduled checks. Of 880 scored checks, 70 had real problems and Sketchy flagged 57 of them. The remaining 1,120 checks never ran. If 56 of those had problems too, the detector caught **57 of 126 problems (45.2%)**. Looking only at scored checks would suggest 81.4%.
+
+Suppose you review all scored checks and a random 56 of the 1,120 missing ones. Each problem found in the sample represents 20. Across all possible draws this estimates the correct total on average. But dividing 57 by the estimated total gives an average of **48.3%**. With just 11 sampled it rises to **59.2%**. Draws that find nothing can make a weak detector look excellent.
+
+The [schedule audit](diagnostics.md#what-if-the-missing-scores-hide-more-failures) reports an estimated missed count and a one-sided 95% lower bound on recall. Check how many misses even a clean sample could leave open before committing review time.
+
 ## Can one open incident hide another failure?
 
 Yes. Suppose missing prices open an incident on Monday. On Tuesday only 300 of the usual 1,100 orders arrive. The volume rule can open while the first incident is still active. Sketchy records the new symptom but counts Tuesday as a missed failure if it needed its own alert.
