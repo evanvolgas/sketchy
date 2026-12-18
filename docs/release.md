@@ -92,13 +92,18 @@ row=$(sqlite3 -batch -bail -separator , :memory: "
   UPDATE payments SET order_id=1001 WHERE order_id IN (997,998);
   UPDATE payments SET order_id=order_id+3 WHERE order_id>=999 AND order_id<=1000;
   $(echo "$plan" | jq -er .sql)")
-keys=$(jq --arg id "$(echo "$plan" | jq -er .plan_id)" --argjson row "[$row]" \
-  '. + {plan_id:$id, complete:true, row:$row}' "$refs" | "$sk" call sql_references)
-echo "$keys" | jq '{status, checks, orphan_rows:.counts.orphan_rows}'
-jq --argjson k "$keys" '
-  .limits={orphan_keys:0, null_child_rows:0} | .checks=$k.checks
-' "$release" | "$sk" brief | jq '{verdict, reasons}'
+evidence=$(jq --arg id "$(echo "$plan" | jq -er .plan_id)" --argjson row "[$row]" \
+  '. + {plan_id:$id, complete:true, row:$row}' "$refs")
+jq --argjson q "$evidence" '
+  .policy_generation=11 | .limits={orphan_keys:0, null_child_rows:0} |
+  .checks={} | .foreign_key=$q
+' "$release" | "$sk" call audit_release |
+  jq '{verdict, violations, foreign_key}'
 ```
+
+Expect `reject`, with three `orphan_keys` and four `orphan_rows`. The release accepts one attached `foreign_key` query. It checks the candidate commit, both output aliases, tick and expected sizes, recomputes the plan ID and derives the two counts. Supplying either count manually alongside the query is an error.
+
+Set `foreign_key_plan_id` in the publisher file to the plan ID generated from the publisher’s independently approved [query inputs](../examples/wap/references.json). Verification requires an exact match, including whether a query is attached. Use fresh, immutable candidate commit IDs. If an executor reuses old counts with a new plan ID, these files alone cannot detect the substitution. Keep an independently authenticated execution record for the sealed inputs.
 
 The rehearsal replaces the fixture’s one cross-output rule with two explicit requirements. Approve both independently in a real release. The counts cover distinct non-null orphan keys and child rows missing any key component. Never reuse prior counts. Incomplete results, a size mismatch on either side, or duplicate or null parent keys leave `checks` empty. Missing required checks hold the release.
 

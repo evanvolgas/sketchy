@@ -366,6 +366,9 @@ impl Recheck {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Release {
+    /// Optional bound sql_references request including final counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign_key: Option<crate::sql::reconcile::References>,
     /// Advance for every policy change, including revocation and restoration.
     /// Required for publisher verification. Unversioned audits remain inspectable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,6 +384,8 @@ pub struct Release {
 }
 #[derive(Serialize)]
 pub(crate) struct ReleaseReceipt<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreign_key: Option<crate::sql::reconcile::ReferenceResult<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy_generation: Option<u64>,
     base_commit: &'a str,
@@ -453,8 +458,17 @@ impl Release {
                 holds.push(format!("{alias} absent"));
             }
         }
+        let foreign_key = self
+            .foreign_key
+            .as_ref()
+            .map(|q| q.for_release(self))
+            .transpose()?;
         for (k, max) in &self.limits {
-            match self.checks.get(k) {
+            match self
+                .checks
+                .get(k)
+                .or_else(|| foreign_key.as_ref()?.checks.get(k.as_str()))
+            {
                 None => holds.push(format!("missing cross-output check {k}")),
                 Some(n) if n > max => {
                     violations.push(format!("{k} has {n} violations, limit {max}"))
@@ -471,6 +485,7 @@ impl Release {
         };
         let release_id = digest(("sketchy-release-v1", self, verdict))?;
         Ok(ReleaseReceipt {
+            foreign_key,
             policy_generation: self.policy_generation,
             base_commit: &self.base_commit,
             candidate_commit: &self.candidate_commit,
@@ -488,6 +503,8 @@ impl Release {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseExpectation {
+    /// Required exactly when the publisher expects an attached foreign key query.
+    pub foreign_key_plan_id: Option<String>,
     /// Publisher's current policy generation, never reused.
     pub policy_generation: u64,
     pub base_commit: String,
@@ -525,6 +542,11 @@ impl RecheckRelease {
         );
         let mut holds = Vec::new();
         for (matches, reason) in [
+            (
+                receipt.foreign_key.as_ref().map(|f| &f.plan_id)
+                    == expected.foreign_key_plan_id.as_ref(),
+                "foreign key query plan missing or changed",
+            ),
             (
                 self.release.policy_generation == Some(expected.policy_generation),
                 "policy generation missing or changed",

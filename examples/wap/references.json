@@ -1,4 +1,5 @@
 {
+  "binding": {"candidate_commit":"catalog-41", "child_output":"payments", "parent_output":"orders"},
   "child": {"dialect":"postgres", "relation":"payments", "tick_column":"day_id"},
   "parent": {"dialect":"postgres", "relation":"orders", "tick_column":"day_id"},
   "keys": [{"child":"order_id", "parent":"id", "kind":"integer"}],

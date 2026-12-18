@@ -100,6 +100,7 @@ pub struct Brief {
     receipt_digest: String,
     identity: Value,
     cross: Section,
+    foreign_key_status: Option<&'static str>,
     outputs: BTreeMap<String, Section>,
 }
 
@@ -143,7 +144,11 @@ impl Brief {
             reasons: Default::default(),
         };
         for (check, limit) in &release.limits {
-            let count = release.checks.get(check).copied();
+            let count = release
+                .checks
+                .get(check)
+                .or_else(|| receipt.foreign_key.as_ref()?.checks.get(check.as_str()))
+                .copied();
             let (index, text) = match count {
                 None => (1, format!("missing cross-output check {check}")),
                 Some(n) if n > *limit => (0, format!("{check} has {n} violations, limit {limit}")),
@@ -162,6 +167,7 @@ impl Brief {
             identity: json!({"policy_generation":release.policy_generation,"base_commit":base.text,"candidate_commit":candidate.text,
                 "truncated":base.truncated || candidate.truncated}),
             cross,
+            foreign_key_status: receipt.foreign_key.as_ref().map(|r| r.status),
             outputs,
         })
     }
@@ -187,6 +193,9 @@ impl Brief {
             }
         }
         let mut cross = counts(self.cross.counts());
+        if let Some(status) = self.foreign_key_status {
+            cross["foreign_key_status"] = json!(status);
+        }
         let mut sections = vec![];
         let (output, total) = if let Some(name) = query.output.as_deref() {
             let section = self.outputs.get(name).context("unknown output alias")?;

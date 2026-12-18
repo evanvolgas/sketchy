@@ -15,9 +15,19 @@ struct Key {
     kind: Kind,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    candidate_commit: String,
+    child_output: String,
+    parent_output: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct References {
+    /// Required when attaching the result to audit_release. Pin exact output aliases and commit.
+    binding: Option<Binding>,
     child: Plan,
     parent: Plan,
     /// One to four required key components with matching physical types.
@@ -44,6 +54,16 @@ const COLUMNS: [&str; 10] = [
     "ambiguous_rows",
     "matched_rows",
 ];
+
+#[derive(Serialize)]
+pub(crate) struct ReferenceResult<'a> {
+    pub(crate) status: &'static str,
+    pub(crate) plan_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding: Option<&'a Binding>,
+    counts: BTreeMap<&'static str, &'a u64>,
+    pub(crate) checks: BTreeMap<&'static str, u64>,
+}
 
 impl References {
     fn statement(&self) -> Result<String> {
@@ -108,7 +128,7 @@ impl References {
         ))
     }
 
-    pub fn run(self) -> Result<Value> {
+    fn plan(&self) -> Result<(String, String)> {
         let sql = self.statement()?;
         let id = crate::wap::digest((
             "sql-references-v1",
@@ -119,12 +139,59 @@ impl References {
             self.expected_child_rows,
             self.expected_parent_rows,
         ))?;
-        let Some(row) = &self.row else {
+        let id = if let Some(binding) = &self.binding {
+            ensure!(
+                !binding.candidate_commit.trim().is_empty()
+                    && !binding.child_output.trim().is_empty()
+                    && !binding.parent_output.trim().is_empty()
+                    && binding.child_output != binding.parent_output,
+                "expected distinct aliases and a release commit"
+            );
+            crate::wap::digest(("sql-references-release-v1", id, binding))?
+        } else {
+            id
+        };
+        Ok((id, sql))
+    }
+
+    pub fn run(self) -> Result<Value> {
+        let (id, sql) = self.plan()?;
+        if self.row.is_none() {
             ensure!(
                 self.plan_id.is_none() && self.complete.is_none(),
                 "supply plan_id, row and complete together"
             );
             return Ok(json!({"plan_id":id,"sql":sql,"columns":COLUMNS}));
+        }
+        Ok(serde_json::to_value(self.decode(id)?)?)
+    }
+
+    pub(crate) fn for_release(&self, release: &crate::wap::Release) -> Result<ReferenceResult<'_>> {
+        let Some(b) = &self.binding else {
+            anyhow::bail!("foreign key requires a release binding")
+        };
+        ensure!(
+            release.candidate_commit == b.candidate_commit
+                && release.manifest.get(&b.child_output).is_some_and(
+                    |m| m.tick == self.tick && m.expected_rows == self.expected_child_rows
+                )
+                && release.manifest.get(&b.parent_output).is_some_and(
+                    |m| m.tick == self.tick && m.expected_rows == self.expected_parent_rows
+                ),
+            "foreign key commit, aliases, tick or expected rows differ from manifest"
+        );
+        for name in ["orphan_keys", "null_child_rows"] {
+            ensure!(
+                release.limits.contains_key(name) && !release.checks.contains_key(name),
+                "require both foreign key limits and omit their manual counts"
+            );
+        }
+        self.decode(self.plan()?.0)
+    }
+
+    fn decode(&self, id: String) -> Result<ReferenceResult<'_>> {
+        let Some(row) = &self.row else {
+            anyhow::bail!("foreign key requires an aggregate row")
         };
         ensure!(
             self.plan_id.as_deref() == Some(&id) && self.complete.is_some(),
@@ -144,13 +211,13 @@ impl References {
             "inconsistent foreign key counts"
         );
         let (status, checks) = if self.complete != Some(true) {
-            ("incomplete", json!({}))
+            ("incomplete", BTreeMap::new())
         } else if c != u128::from(self.expected_child_rows)
             || p != u128::from(self.expected_parent_rows)
         {
-            ("row_count_mismatch", json!({}))
+            ("row_count_mismatch", BTreeMap::new())
         } else if pn + dr != 0 {
-            ("invalid_parent", json!({}))
+            ("invalid_parent", BTreeMap::new())
         } else {
             let status = if cn + orphan == 0 {
                 "matched"
@@ -159,10 +226,16 @@ impl References {
             };
             (
                 status,
-                json!({"orphan_keys":row[6],"null_child_rows":row[2]}),
+                BTreeMap::from([("orphan_keys", row[6]), ("null_child_rows", row[2])]),
             )
         };
         let counts = COLUMNS.into_iter().zip(row).collect::<BTreeMap<_, _>>();
-        Ok(json!({"status":status,"plan_id":id,"counts":counts,"checks":checks}))
+        Ok(ReferenceResult {
+            status,
+            plan_id: id,
+            counts,
+            checks,
+            binding: self.binding.as_ref(),
+        })
     }
 }

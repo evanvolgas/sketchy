@@ -66,6 +66,7 @@ const COLUMNS: [&str; 12] = [
 ];
 
 mod references;
+pub(crate) use references::ReferenceResult;
 pub use references::References;
 
 fn tables(candidate: &Plan, reference: &Plan, tick: u64) -> Result<(String, String)> {

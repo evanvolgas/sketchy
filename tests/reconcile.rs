@@ -227,3 +227,69 @@ fn foreign_key_plan_accepts_split_payments_and_separates_key_and_row_counts() {
         .unwrap();
     assert_eq!(counts(), [6, 5, 1, 1, 1, 2, 1, 3, 2, 0]);
 }
+
+#[test]
+fn attached_reference_evidence_is_required_when_the_publisher_pins_a_plan() {
+    use sketchy::brief::{Brief, Query};
+    let mut q: Value =
+        serde_json::from_str(include_str!("../examples/wap/references.json")).unwrap();
+    let id = invoke("sql_references", q.clone()).unwrap()["plan_id"].clone();
+    q["plan_id"] = id.clone();
+    q["complete"] = json!(true);
+    q["row"] = json!([1000, 1000, 0, 0, 0, 0, 3, 4, 0, 996]);
+    let mut r: Value = serde_json::from_str(include_str!("../examples/wap/release.json")).unwrap();
+    r["limits"] = json!({"null_child_rows":0,"orphan_keys":0});
+    r["policy_generation"] = json!(11);
+    r["checks"] = json!({});
+    r["foreign_key"] = q;
+    let check = |v: &Value| invoke("audit_release", v.clone());
+    let brief = |v: &Value| {
+        Brief::new(&serde_json::from_value(v.clone()).unwrap())
+            .unwrap()
+            .read(Query::default())
+            .unwrap()
+    };
+    let bad = check(&r).unwrap();
+    assert_eq!(bad["verdict"], "reject");
+    assert_eq!(bad["foreign_key"]["counts"]["orphan_rows"], 4);
+    assert_eq!(brief(&r)["reasons"][0]["reported"], 3);
+    for (path, val) in [
+        ("/candidate_commit", json!("replayed")),
+        ("/foreign_key/binding/parent_output", json!("missing")),
+        ("/foreign_key/parent/relation", json!("replacement")),
+        ("/checks", json!({"orphan_keys":0})),
+        ("/limits", json!({"orphan_keys":0})),
+        ("/foreign_key/complete", Value::Null),
+        ("/manifest/orders/expected_rows", json!(500)),
+        ("/manifest/payments/tick", json!(41)),
+    ] {
+        let mut other = r.clone();
+        *other.pointer_mut(path).unwrap() = val;
+        assert!(check(&other).is_err(), "{path}");
+    }
+    r["foreign_key"]["complete"] = json!(false);
+    assert_eq!(check(&r).unwrap()["verdict"], "hold");
+    assert_eq!(
+        brief(&r)["cross_output"]["foreign_key_status"],
+        "incomplete"
+    );
+    r["foreign_key"]["complete"] = json!(true);
+    r["foreign_key"]["row"] = json!([1000, 1000, 0, 0, 0, 0, 0, 0, 0, 1000]);
+    let verify = |v: &Value, plan: Value| {
+        let result = check(v).unwrap();
+        invoke(
+            "recheck_release",
+            json!({"release":v,"current":{
+                "base_commit":v["base_commit"],"candidate_commit":v["candidate_commit"],
+                "policy_generation":11,"manifest":v["manifest"],"limits":v["limits"],
+                "receipt_digest":result["receipt_digest"],"foreign_key_plan_id":plan
+            }}),
+        )
+        .unwrap()
+    };
+    assert_eq!(verify(&r, id.clone())["eligible"], true);
+    assert_eq!(verify(&r, Value::Null)["eligible"], false);
+    r["foreign_key"] = Value::Null;
+    r["checks"] = r["limits"].clone();
+    assert_eq!(verify(&r, id)["eligible"], false);
+}
