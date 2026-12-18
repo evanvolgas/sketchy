@@ -2,9 +2,10 @@
 
 A distribution can look fine while the data is wrong. These examples use Rust, `jq` and made-up data. All the results on this page are **advisory**. They never block a draft, update a baseline or page an owner.
 
-Run the blocks in one shell from the repository root. The quiet audit uses OpenSSL to generate an independent seed.
+Run the blocks in one Bash or zsh session from the repository root. Enable `pipefail` so a JSON formatter cannot hide a failed check. The quiet audit uses OpenSSL to generate an independent seed.
 
 ```sh
+set -o pipefail
 cargo build --locked --release
 sk=./target/release/sketchy
 ```
@@ -49,21 +50,24 @@ This toy policy asks whether a country predicts the currency. The new country is
 Suppose orders range from 90 to 110 and units from 180 to 220. A day with 100 orders and 180 units is within both ranges. It is unusual if each order normally contains two units.
 
 ```sh
-jq -n '{
+pca=$(jq -n '{
   series: "retail",
   history: [range(80) as $t | (90 + $t%21) as $n |
     {tick:$t, values:{orders:$n, units:(2*$n)}}]
-}' | "$sk" call pca_fit |
-  jq -e 'select(.status=="shadow") | {series, model, windows:[
+}' | "$sk" call pca_fit)
+printf '%s\n' "$pca" | jq '{status, blockers, training_ticks, calibration_ticks, min_p_value}'
+if printf '%s\n' "$pca" | jq -e '.status=="shadow" and .model!=null' >/dev/null; then
+  printf '%s\n' "$pca" | jq '{series, model, windows:[
     {tick:80, values:{orders:100, units:200}},
     {tick:81, values:{orders:100, units:180}}
   ]}' | "$sk" call pca_score |
-  jq -c '.decisions[] | {tick, status, p_value, dominant}'
+    jq -c '.decisions[] | {tick, status, p_value, dominant}'
+fi
 ```
 
 The first day is `within_limits`. The second requests `review`. Principal component analysis (PCA) learns directions in which measurements usually move together. Sketchy checks travel along those directions and departures from them. If many directions matter, the automatic model also checks individual extremes. Contributions can point to related measurements. They cannot identify the cause.
 
-Use 2–32 aligned measurements over 80–4,096 consecutive trusted windows. The first half fits the model. The next quarter sets a cutoff from observed scores. The final quarter reports how often it would have flagged. An `insufficient` fit returns blockers and no model. Keep the returned model intact. Score only later windows in the same units, in small batches for MCP and HTTP.
+Use 2–32 aligned measurements over at most 4,096 consecutive trusted windows and 100,000 total cells. At least 80 windows must match the selected context. The first half of those windows fits the model and needs at least twice as many windows as measurements. The next quarter sets a cutoff from observed scores. The final quarter reports how often it would have flagged. An `insufficient` fit returns blockers and no model. Keep the returned model intact. Score only later windows in the same units, in small batches for MCP and HTTP.
 
 For longer batches add `compact:true` to `pca_score`. The `review` summary counts every flag, groups adjacent flags and shows the five latest runs plus the strongest score across all runs. A single spike counts immediately. Gaps split runs. `unscored_between` counts skipped ticks, which can be intentional with contexts. A run may include several unrelated failures. Counts apply only to this batch. When older runs are omitted, `flags_in_input_order` has one character per supplied window. A `1` marks a review. Use the corresponding input tick, especially across gaps. For contributions, send the ticks of interest again under the same model with `compact` omitted.
 
@@ -78,7 +82,7 @@ The four reference vectors point in different directions. The draft repeats the 
 ```sh
 fit=$(echo '{"space":{"model":"demo-v1","preprocessing":"unit-v1","dimensions":2},
   "vectors":[[1,0],[0,1],[-1,0],[0,-1]]}' | "$sk" call embedding_fit)
-draft=$(echo "$fit" | jq '{layout, space:.layout.space,
+draft=$(printf '%s\n' "$fit" | jq '{layout, space:.layout.space,
   vectors:[[1,0],[1,0],[1,0],[1,0]]}' | "$sk" call embedding_profile)
 jq -n --argjson f "$fit" --argjson d "$draft" \
   '{layout:$f.layout, reference:$f.reference, current:$d}' |
@@ -106,7 +110,7 @@ Expect one review at `p_value: 0.025`. The panel ranks each measurement against 
 
 Supply the same preselected, larger-is-worse measurements each time. For embeddings, use `scores` and `context` from each real comparison with the same reference. The context binds the layout, reference and current row count. A missing score in the matching group, fewer than 19 clean matches or too few matches for the requested level gives `abstain`. Treat this as missing evidence. Ties can limit resolution even with plenty of history.
 
-Both PCA and the panel default to an experimental `alpha` of 0.05. The rank is a measure of unusualness under comparable, exchangeable clean windows. **A p-value of 0.025 does not mean a 97.5% chance of bad data.** A 1% level needs at least 99 calibration observations. Repeated tests, changing regimes and correlations over time can produce bursts of reviews. [Replay the interruption policy](../examples/README.md#decide-when-to-interrupt-someone) and audit a sample of quiet windows too.
+Both PCA and the panel default to an experimental `alpha` of 0.05. The rank is a measure of unusualness under comparable, exchangeable clean windows. **A p-value of 0.025 does not mean a 97.5% chance of bad data.** A 1% level needs at least 99 calibration observations. Try adding `alpha: 0.01` next to `series` in the 80-day PCA example. Only 20 of those days calibrate the scores, so the fit stops with `insufficient_calibration_resolution`. Repeated tests, changing regimes and correlations over time can produce bursts of reviews. [Replay the interruption policy](../examples/README.md#decide-when-to-interrupt-someone) and audit a sample of quiet windows too.
 
 ## How many problems could be hiding in quiet periods?
 
@@ -117,13 +121,13 @@ Each character in `outcomes` represents one scheduled tick starting at `first_ti
 ```sh
 frame=$(jq -n '{series:"orders", policy_id:"model-and-snapshot-42", first_tick:10,
   outcomes:("01?0"*50), sample_size:10}')
-plan=$(echo "$frame" | "$sk" call quiet_audit)
-echo "$plan" | jq '{quiet, unscored, if_none_found_upper_95}'
+plan=$(printf '%s\n' "$frame" | "$sk" call quiet_audit)
+printf '%s\n' "$plan" | jq '{quiet, unscored, if_none_found_upper_95}'
 
-draw=$(echo "$frame" | jq --arg pin "$(echo "$plan" | jq -er .plan_id)" \
+draw=$(printf '%s\n' "$frame" | jq --arg pin "$(printf '%s\n' "$plan" | jq -er .plan_id)" \
   --arg seed "$(openssl rand -hex 32)" '.draw={plan_id:$pin, seed:$seed}')
-sample=$(echo "$draw" | "$sk" call quiet_audit)
-echo "$sample" | jq '{sample_id, ticks}'
+sample=$(printf '%s\n' "$draw" | "$sk" call quiet_audit)
+printf '%s\n' "$sample" | jq '{sample_id, ticks}'
 ```
 
 Fix the timeline and sample size before generating the seed. Record the plan, draw and sample in a protected store. The server retains nothing. Replaying the same request reproduces the sample. Choosing another seed after seeing the results invalidates the inference.
@@ -131,7 +135,7 @@ Fix the timeline and sample size before generating the seed. Record the plan, dr
 For this rehearsal only, assume the first sampled tick was harmful and all nine others were independently cleared.
 
 ```sh
-echo "$draw" | jq --argjson s "$sample" \
+printf '%s\n' "$draw" | jq --argjson s "$sample" \
   '.review={sample_id:$s.sample_id, harmful:$s.ticks[:1], cleared:$s.ticks[1:]}' |
   "$sk" call quiet_audit | jq '{status, harmful, pending, upper_95}'
 ```
@@ -149,11 +153,11 @@ Here 100 quiet ticks come first, followed by 50 unscored ticks and four flags. T
 ```sh
 all=$(jq -n '{series:"orders", policy_id:"closeout-43", first_tick:1,
   outcomes:(("0"*100)+("?"*50)+"1111"), sample_size:10, unscored_sample_size:10}')
-id=$(echo "$all" | "$sk" call quiet_audit | jq -er .plan_id)
-draw=$(echo "$all" | jq --arg id "$id" --arg seed "$(openssl rand -hex 32)" \
+id=$(printf '%s\n' "$all" | "$sk" call quiet_audit | jq -er .plan_id)
+draw=$(printf '%s\n' "$all" | jq --arg id "$id" --arg seed "$(openssl rand -hex 32)" \
   '.draw={plan_id:$id,seed:$seed}')
-sample=$(echo "$draw" | "$sk" call quiet_audit)
-echo "$draw" | jq --argjson s "$sample" '
+sample=$(printf '%s\n' "$draw" | "$sk" call quiet_audit)
+printf '%s\n' "$draw" | jq --argjson s "$sample" '
   [$s.ticks[0],$s.ticks[10]] as $bad |
   .review={sample_id:$s.sample_id,harmful:$bad,cleared:($s.ticks-$bad),flagged_labels:"1010"}' |
   "$sk" call quiet_audit |

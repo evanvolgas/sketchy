@@ -2,11 +2,12 @@
 
 A payment file passes its own checks. Orders pass too. The job reports three payment keys with no matching order. The release must stay private.
 
-Run these blocks in one shell from the repository root with Rust and `jq`. They use the [two-table fixture](../examples/wap/release.json). No database server is required. Both SQL examples use the sqlite3 command.
+Run these blocks in one Bash or zsh session from the repository root with Rust and `jq`. They use the [two-table fixture](../examples/wap/release.json). No database server is required. Both SQL examples use the sqlite3 command.
 
 ## What blocks this draft?
 
 ```sh
+set -o pipefail
 cargo build --locked --release
 sk=./target/release/sketchy
 release=examples/wap/release.json
@@ -27,6 +28,25 @@ Call `release_brief` with `{}` and save `receipt_digest`. The first page shows u
 - To focus on one table, send the digest and its exact manifest alias in `output`. Aliases in this view allow up to 128 UTF-8 bytes without controls or surrounding whitespace. A passing table can belong to a rejected release. Omit `output` and reset the offset to find the blocker.
 - If a name or revision is shortened, consult the protected full receipt with the same digest. The brief never serves raw profiles.
 
+## Rehearse a correction
+
+With Bash, jq and sqlite3, follow two drafts from the auditor to the publisher. The [script](../examples/wap/rehearse.sh) builds local tables in memory and runs a generated key comparison. The price profiles and catalog identities are fixtures. No database credentials are needed.
+
+```sh
+bash examples/wap/rehearse.sh
+```
+
+| Input | Decision | What changed |
+|---|---|---|
+| Draft 41, partial count | Hold | Wait for the full count. |
+| Draft 41, complete | Reject | Four payments reference three missing order IDs. |
+| Draft 42, partial count | Hold | The corrected draft needs its own evidence. |
+| Draft 42, complete | Pass | Every payment points to an existing order. |
+| Policy 11 | Pass | The publisher can proceed to the atomic check. |
+| Policy 12 | Hold | The earlier approval is stale even though the data still passes. |
+
+The script exits zero when all six decisions match expectations. It never publishes. In CI, run the actual `gate release` and `gate verify` commands in separate trusted jobs. Stop on either nonzero exit. The publisher must recheck the current state in the same transaction that makes the draft visible.
+
 ## Could someone relax the rule?
 
 Yes, if the same job controls both the data and every requirement. A pass under a three-error allowance looks just like a pass after correcting all three errors. Use `gate verify` in a separate publisher job to compare the audit with the current manifest and approved limits.
@@ -34,7 +54,7 @@ Yes, if the same job controls both the data and every requirement. A pass under 
 This rehearsal simulates two parties with local files. The auditor used a relaxed rule. The publisher still requires zero orphans.
 
 ```sh
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/sketchy.XXXXXXXX")
 jq '.policy_generation = 10 | .limits.orphan_payment_keys = 3' "$release" > "$work/draft.json"
 "$sk" gate release < "$work/draft.json" > "$work/receipt.json"
 jq --arg pin "$(jq -er .receipt_digest "$work/receipt.json")" \
@@ -112,8 +132,8 @@ row=$(sqlite3 -batch -bail -separator , :memory: "
   UPDATE payments SET order_id=1 WHERE order_id=2;
   UPDATE payments SET order_id=1001 WHERE order_id IN (997,998);
   UPDATE payments SET order_id=order_id+3 WHERE order_id>=999 AND order_id<=1000;
-  $(echo "$plan" | jq -er .sql)")
-evidence=$(jq --arg id "$(echo "$plan" | jq -er .plan_id)" --argjson row "[$row]" \
+  $(printf '%s\n' "$plan" | jq -er .sql)")
+evidence=$(jq --arg id "$(printf '%s\n' "$plan" | jq -er .plan_id)" --argjson row "[$row]" \
   '. + {plan_id:$id, complete:true, row:$row}' "$refs")
 jq --argjson q "$evidence" '
   .policy_generation=11 | .limits={orphan_keys:0, null_child_rows:0} |
@@ -144,15 +164,15 @@ request=$(jq '{
   fields:[{column:"customer_id",kind:"integer"},{column:"cents",kind:"integer"}],
   tick, expected_rows
 }' "$draft")
-plan=$(echo "$request" | "$sk" call sql_reconcile)
+plan=$(printf '%s\n' "$request" | "$sk" call sql_reconcile)
 row=$(sqlite3 -batch -bail -separator , :memory: "
   CREATE TABLE ledger(day_id INTEGER, order_id INTEGER, customer_id INTEGER, cents INTEGER);
   WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1000)
   INSERT INTO ledger SELECT 42,i,i,100 FROM ids;
   CREATE TABLE orders AS SELECT * FROM ledger;
   UPDATE orders SET customer_id=3-customer_id WHERE order_id IN (1,2);
-  $(echo "$plan" | jq -er .sql)")
-query=$(echo "$request" | jq --arg id "$(echo "$plan" | jq -er .plan_id)" \
+  $(printf '%s\n' "$plan" | jq -er .sql)")
+query=$(printf '%s\n' "$request" | jq --arg id "$(printf '%s\n' "$plan" | jq -er .plan_id)" \
   --argjson row "[$row]" '. + {plan_id:$id, complete:true, row:$row}')
 jq --argjson query "$query" '
   .contract.limits.reconciliation_errors=0 | .reconciliation=$query' "$draft" |
@@ -179,7 +199,7 @@ For one output, `gate recheck` reads a publisher file containing `current` and `
 jq '.contract.limits.reconciliation_errors=0' "$draft" > "$work/required.json"
 # Derive the expected identity from the approved template and independent plan.
 "$sk" call audit < "$work/required.json" |
-  jq --arg id "$(echo "$plan" | jq -er .plan_id)" \
+  jq --arg id "$(printf '%s\n' "$plan" | jq -er .plan_id)" \
   '.identity + {reconciliation_plan_id:$id}' > "$work/current.json"
 jq '.checks.reconciliation_errors=0' "$work/required.json" > "$work/manual.json"
 "$sk" gate < "$work/manual.json" |

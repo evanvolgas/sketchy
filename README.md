@@ -56,9 +56,11 @@ Write a private draft and seal its revision. Audit that revision with Sketchy. K
 |---|---|---|
 | **Pass** | Required checks pass, with an advisory price shift | Proceed to the publisher’s final checks |
 | **Hold** | A required check is missing | Collect evidence and retry |
-| **Reject** | Three payments have no matching order | Investigate and correct the draft |
+| **Reject** | Payments refer to three missing order IDs | Investigate and correct the draft |
 
-To see why a two-table release is blocked, run `target/release/sketchy brief < examples/wap/release.json`. The first page separates three unmatched payments from an advisory price shift. [Inspect the evidence](docs/release.md) or give an agent read-only access to that snapshot over MCP.
+To see why a two-table release is blocked, run `target/release/sketchy brief < examples/wap/release.json`. The first page separates three missing order IDs from an advisory price shift. [Inspect the evidence](docs/release.md) or give an agent read-only access to that snapshot over MCP.
+
+With Bash, jq and sqlite3 installed, run `bash examples/wap/rehearse.sh`. It counts missing order IDs, checks a corrected draft and shows how a policy change invalidates a pass. [Follow the six decisions](docs/release.md#rehearse-a-correction).
 
 Only a passing `sketchy gate` exits zero. Recheck [one draft](docs/release.md#recheck-one-draft) or [a release](docs/release.md#could-someone-relax-the-rule) against the publisher’s requirements. For MCP, HTTP and `sketchy call`, inspect the audit’s `verdict` and the recheck’s `eligible` flag. [Run all three cases](examples/README.md#try-all-three-verdicts).
 

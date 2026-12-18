@@ -6,19 +6,30 @@ Give Sketchy counts from consecutive, finished windows. It looks for repeating p
 
 ## Try 140 days of orders
 
-Run these commands from the repository root with Rust and jq.
+Run the blocks in order in Bash or zsh from the repository root with Rust and jq. The CSV example also uses awk.
 
 ```sh
+set -o pipefail
 cargo build --locked --release
 sk=./target/release/sketchy
 "$sk" demo learn
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/sketchy.XXXXXXXX")
 "$sk" demo learn --request > "$work/history.json"
 "$sk" call learn < "$work/history.json" > "$work/fit.json"
 jq '{status, period, budget, blockers, evidence_limits, rules: .policy.rules}' "$work/fit.json"
 ```
 
 The demo includes two known missing-price failures. Sketchy finds the seven-day pattern, learns from 70 days and tunes against the next 35. On the last 35 days it catches the second failure and opens no unrelated incident. A single known failure gives little evidence about future misses.
+
+Now check what the same policy missed. Each simulated failure below lasts just one day. Pick the largest tested change for each signal.
+
+```sh
+jq '.holdout | {matched, missed, unmatched_opens, background_active_ticks,
+  probes: (.synthetic | map(select(.duration == 1)) | group_by(.signal)
+    | map(max_by(.change) | {signal, change, tested, missed}))}' "$work/fit.json"
+```
+
+Even at those sizes, the policy misses 2 of 34 missing-price probes, 4 of 68 distribution shifts and 4 of 68 volume changes. One background day has an open incident despite zero unrelated openings. Count both interruptions and time spent investigating. Keep simulated results separate from the one labeled failure.
 
 Try removing the evidence for the second failure by making day 118 look ordinary. Keep its label so the evaluator knows a real failure went undetected.
 
@@ -43,6 +54,23 @@ jq '{openings, incident, signals: .decisions[0].signals}' "$work/scored.json"
 ```
 
 Expect one incident. Save `next_reference` as the next call’s `reference`, with the same policy. It carries the frozen counts, last tick and detection state. Submit consecutive ticks. Represent a missing window with `complete: false` and a correctly sized count vector. The digest catches accidental mix-ups. Store checkpoints securely and atomically in your job.
+
+### Would an empty day open the same incident?
+
+A confirmed empty file and a missing delivery require different evidence. Start both from the same checkpoint.
+
+```sh
+for final in true false; do
+  jq --argjson final "$final" '
+    .windows[0] += {complete:$final, bins:[0,0], nulls:0}
+  ' "$work/day.json" | "$sk" call shadow |
+    jq '.decisions[0] | {status, incident, breached:[.signals[] | select(.breached) | .signal]}'
+done
+```
+
+When the source confirms zero rows, volume falls by 100% and opens an incident. Missing-value rates and price distributions have no support. With no final delivery, Sketchy reports `incomplete` and cannot measure volume either. Have your scheduler report missed deadlines independently.
+
+### Did the original alert catch the failure?
 
 After a human has reviewed the **entire** batch, replay it from its original checkpoint with the known incident intervals.
 
@@ -157,6 +185,50 @@ Neither comparison changes a policy. The rolling interruption count starts at th
 - **Stream or existing profiles** — Preserve a single series and layout. Supply `history` with one object per tick containing `tick`, `bins`, `nulls` and `invalid`. Omitting every tick numbers them from zero. Use small sequential IDs or a lossless JSON parser. JavaScript numbers can lose tick precision above 9,007,199,254,740,991. Inspect `"$sk" tools learn` for the schema.
 
 Use 48–2,048 windows and at most 100,000 histogram cells. Keep the first half trustworthy and representative. Each training window needs 100 rows by default, including 100 valid values for shape or tail. Provide more history for long cycles. Daily data needs at least 84 days to discover a weekly pattern.
+
+### From a CSV to the next decision
+
+Try this in a fresh shell at the repository root after building Sketchy. The fixture has 140 days of orders. Weekends are quieter and up to two prices are missing each day.
+
+```sh
+sk=./target/release/sketchy
+csv_dir=$(mktemp -d "${TMPDIR:-/tmp}/sketchy.XXXXXXXX")
+awk 'BEGIN {
+  print "day,price"
+  for (d=0; d<140; d++) {
+    n=(d%7<5 ? 180 : 120) + (7*d)%11
+    for (i=0; i<n; i++) print d "," (i<d%3 ? "" : 5+(7*i+d)%20)
+  }
+}' > "$csv_dir/history.csv"
+"$sk" learn-csv orders.price day price "$csv_dir/history.csv" > "$csv_dir/fit.json"
+jq '{status,period,through_tick,blockers,evidence_limits}' "$csv_dir/fit.json"
+```
+
+Expect `shadow`, a weekly cycle and `through_tick: 139`. There are **no incident labels**. Zero missed labels says nothing about how many real failures this policy would have caught. If your own fit abstains, inspect `blockers` before continuing.
+
+Compare two versions of the next Monday. The first contains all 180 prices. The second is missing 36. Both runs start with the original reference.
+
+```sh
+set -o pipefail
+jq -e 'select(.status=="shadow" and .through_tick==139) | .policy' "$csv_dir/fit.json" > "$csv_dir/policy.json"
+for missing in 0 36; do
+  awk -v lost="$missing" 'BEGIN {
+    print "order,price"
+    for (i=0; i<180; i++) print i "," (i<lost ? "" : 5+(7*i)%20)
+  }' > "$csv_dir/day.csv"
+  "$sk" profile "$csv_dir/policy.json" 140 "$csv_dir/day.csv" > "$csv_dir/window.json"
+  jq --slurpfile w "$csv_dir/window.json" '
+    if ($w|length)==1 and ($w[0] | (.bins|add)+.nulls+.invalid)==180
+    then {policy,reference,windows:$w}
+    else error("expected one complete day of 180 rows") end
+  ' "$csv_dir/fit.json" |
+    "$sk" call shadow |
+    jq '{openings, status:.decisions[0].status,
+         triggered:[.decisions[0].signals[] | select(.breached) | .signal]}'
+done
+```
+
+The first day stays within limits. The second opens one incident on `nulls`. For your own files, change the series and column names, and supply exactly **one complete period** to `profile`. It assigns every record to the tick you give it. Verify the count against the source before scoring. Keep the returned checkpoint only for the version you actually observed.
 
 ## How the choice works
 

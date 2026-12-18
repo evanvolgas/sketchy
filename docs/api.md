@@ -40,6 +40,7 @@ Use lossless integer decoding for counts and generations. Clients that represent
 Run `target/release/sketchy serve 7070`. The API binds only to `127.0.0.1` and prints its address on stderr. Use port 0 for an automatically assigned port. In a second terminal, try these requests with curl and jq.
 
 ```sh
+set -o pipefail
 curl -sS --fail-with-body http://127.0.0.1:7070/health | jq
 curl -sS --fail-with-body http://127.0.0.1:7070/v1/tools | jq -r '.tools[].name'
 curl -sS --fail-with-body http://127.0.0.1:7070/v1/profile \
@@ -75,7 +76,7 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `route_backtest` | Schedule with optional `scope`, observations, candidates, labels, costs, budgets and optional `holdout` | [Test the routing winner on a later interval](../examples/README.md#would-the-winner-miss-a-shorter-incident). An incomplete review prevents selection. |
 | `watch_history` | `name`, optional inclusive `first` and `last`, optional `incidents` and `compare_to` | [Stored shadow decisions](#shadow-history) and optional review across batches. Requires server configuration. |
 | `journal_history` | `name`, optional `after_tick`, `limit`, `all_ticks` | Only when [configured at startup](#alert-journal). Returns proposed transitions and current state. |
-| `release_observation` | scheduled `dataset`, `scope`, `tick`, `receipt`, optional `approved_policy_digest`, `visible`, `monitor` or `incident`, `impact_confirmed` | [Match the current head](#alert-journal) and produce one routing observation. |
+| `release_observation` | scheduled `dataset`, `scope`, `tick`, single-output `receipt`, optional `approved_policy_digest`, `visible`, `monitor` or `incident`, `impact_confirmed`, `impact_generation` | [Match the current head](#alert-journal) and produce one routing observation. |
 | `alert_preview` | `owner`, `dataset`, optional `scope`, `last_good_tick`, `warn_after_ticks`, `page_after_ticks`, `observations` | [Dry-run timeline](../examples/alerts.json). One owner notice, page and resolution per episode at most by default. An independent impact generation can cause an additional page. |
 | `shape_check` | `threshold`, `min_rows`, `original`, optional `refined` | [Bounds on the full numeric distribution gap](../examples/shape.json), with optional reconciliation of a finer recount. Each pair contains `reference` and `current` windows. |
 | `audit` | `revision`, `contract`, `tick`, `expected_rows`, `checks`, `profiles`, optional [partition counts](release.md#did-every-store-deliver) and [reconciliation](release.md#reconcile-by-key) | [Single-scope WAP decision](../examples/wap/audit.json) and evidence. |
@@ -131,10 +132,10 @@ Send `{"name":"orders.price"}` for the latest 30 recorded ticks. Add both endpoi
 
 ## Alert journal
 
-Run a dry run from the repository root. A second identical write returns six duplicates and no new events.
+Preview the journal locally from the repository root. A second identical write returns six duplicates and no new events.
 
 ```sh
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/sketchy.XXXXXXXX")
 db="$work/orders.db"
 target/release/sketchy journal record "$db" orders.hourly < examples/alerts.json
 target/release/sketchy journal record "$db" orders.hourly < examples/alerts.json
@@ -143,9 +144,22 @@ echo '{"name":"orders.hourly"}' | target/release/sketchy journal read "$db"
 
 Set `SKETCHY_JOURNAL` to the absolute path of an existing journal when launching MCP or HTTP to enable read-only `journal_history`. The job owns the schedule and writes. Use a distinct schedule name per dataset, scope and policy. Provide one observation per scheduled close, including missing jobs. A conflicting retry fails. Follow `after_tick` while `more` is true.
 
+### Does a passing check mean readers have new data?
+
+This one-table draft passed. Its publisher has yet to confirm the change.
+
+```sh
+target/release/sketchy call audit < examples/wap/audit.json |
+  jq '{dataset:"orders",scope:"day=2026-12-17",tick:42,receipt:.}' |
+  target/release/sketchy call release_observation |
+  jq -e 'select(.verdict=="pass" and .published==false) | {tick,verdict,published,reason}'
+```
+
+Expect `published: false`. Supply one receipt from `audit`, `gate` or `pg-audit`. A whole `audit_release` response has a different shape. Obtain `visible` from a fresh publisher read with the matching `identity`, `audit_id` and `generation` one above `base_generation`. Never construct it from the audit alone. See the [PostgreSQL observer](../integrations/pilot/visible.sql).
+
 Use `release_observation` to match an audit with the publisher's current visible revision. Provide the expected dataset, scope and tick independently. Omit `visible` if the draft has not been published. Pin the independently approved policy with `approved_policy_digest`. Preserve the returned `release` object and pass the same top-level `scope` to the preview, backtest or journal. A scoped recovery needs a matching identity, advancing visible generation and explicit healthy monitor and reader checks. Use a fresh committed read from the publisher. A stale snapshot can look internally consistent. A checksum detects accidental changes only.
 
-Pass the complete same-tick decision from `replay` or `shadow` as `monitor`. The first breach, an incomplete window or missing support cannot prove recovery. Alternatively provide an independently verified `incident` flag. Unscoped raw observations use `caller_managed` mode and leave all identity and health checks to the caller. Under the default policy, a single confirmed healthy close clears the episode. Set `recovery_ticks` to require a longer streak. This can merge unrelated incidents.
+Pass the complete same-tick decision from `replay` or `shadow` as `monitor`. The first breach, an incomplete window or missing support cannot prove recovery. Alternatively provide an independently verified `incident` flag. Supply a positive `impact_generation` only for independently confirmed reader harm with `impact_confirmed:true`. Omit health flags if the answer is unknown. Unscoped raw observations use `caller_managed` mode and leave all identity and health checks to the caller. Under the default policy, a single confirmed healthy close clears the episode. Set `recovery_ticks` to require a longer streak. This can merge unrelated incidents.
 
 Supply `impact_generation` only for independently confirmed reader harm. Repeat the same positive number for reports of the same incident and increase it for distinct new harm. A fresh number can trigger another page during the open episode. A job attempt ID would overcount incidents.
 

@@ -20,7 +20,7 @@ A sale can shift the entire price distribution. Two swapped prices can leave it 
 
 ## What slipped through in the retail data?
 
-We took a week of Daqing Chen’s [Online Retail](https://archive.ics.uci.edu/dataset/352/online%2Bretail) data ([UCI, CC BY 4.0](https://doi.org/10.24432/C5BW33)) and simulated a date error. Moving all 1,131 lines from July 29, 2011 to July 30 preserved all 8,370 lines and every price in the week. An [independent count for each day](release.md#did-every-store-deliver) caught it.
+We took July 29 through August 4, 2011 from the full workbook of Daqing Chen’s [Online Retail](https://archive.ics.uci.edu/dataset/352/online%2Bretail) data ([UCI, CC BY 4.0](https://doi.org/10.24432/C5BW33)) and simulated a date error. The bundled CSVs are shorter excerpts. Moving all 1,131 lines from July 29, 2011 to July 30 preserved all 8,370 lines and every price in the week. An [independent count for each day](release.md#did-every-store-deliver) caught it.
 
 Swapping one line between two active dates preserved even those counts. [Checking each line’s assigned date](release.md#reconcile-by-key) against its original date caught both mistakes. We used synthetic line IDs for the exercise. In production you need stable source keys. If the reference copies the same date error, both drafts can still pass.
 
@@ -64,7 +64,11 @@ In a [reviewed replay](learning.md#score-the-next-day), look for `first_rule_ope
 
 ## How can I reduce noise without delaying a severe alert?
 
-For daily data, `period: 7` compares the same weekday. Use `min_rows` to avoid acting on thin samples. For a noisy signal, set `open_after` to require repeated breaches and `close_after` to require sustained recovery. An `urgent_threshold` can open an incident on the first supported observation. In the [retail policy](../examples/price.json), a 5 percentage point increase in missing values requires two breaches, while a 25 point jump opens immediately. These are example settings.
+For daily data, `period: 7` compares the same weekday. Use `min_rows` for distribution and rate checks. Volume still detects a [confirmed empty delivery](learning.md#would-an-empty-day-open-the-same-incident). For a noisy signal, set `open_after` to require repeated breaches and `close_after` to require sustained recovery. An `urgent_threshold` can open an incident on the first supported observation. In the [retail policy](../examples/price.json), a 5 percentage point increase in missing values requires two breaches, while a 25 point jump opens immediately. These are example settings.
+
+## Why is an incident still open when the status says within limits?
+
+`status` describes this reading. `incident` remembers earlier readings. An active rule needs `close_after` consecutive supported readings below 80% of its effective threshold to clear. For a 5 percentage point rule, a reading of 4.5 points resets the recovery streak. Two readings at 3 points clear it if `close_after` is two. The incident stays open until every active rule clears. [Notification routing](../examples/README.md#decide-when-to-interrupt-someone) is a separate decision.
 
 ## Why would a rejected draft stay quiet?
 

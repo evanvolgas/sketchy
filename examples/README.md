@@ -1,8 +1,9 @@
 # Sketchy examples
 
-Run these from the repository root in the same shell. The examples use local files and `jq` to show the parts of each result that matter. No database, credentials or running server required.
+Run these from the repository root in the same Bash or zsh session. The examples use local files and `jq` to show the parts of each result that matter. No database, credentials or running server required.
 
 ```sh
+set -o pipefail
 cargo build --locked --release
 sk=./target/release/sketchy
 ```
@@ -29,7 +30,7 @@ jq '.checks.unit_mismatches = 1' examples/wap/audit.json |
 | Missing | **hold** | Nobody supplied the required count. Missing evidence cannot stand in for zero. |
 | 1 | **reject** | One mismatch exceeds the allowed zero. |
 
-For a pipeline, use `gate` to stop on any non-pass. This [two-table release](wap/release.json) **intentionally exits nonzero**. Orders and payments pass individually, but three payments have no matching order. The summary goes to stderr and the full receipt goes to stdout.
+For a pipeline, use `gate` to stop on any non-pass. This [two-table release](wap/release.json) **intentionally exits nonzero**. Orders and payments pass individually, but payments refer to three missing order IDs. The summary goes to stderr and the full receipt goes to stdout.
 
 ```sh
 "$sk" gate release < examples/wap/release.json >/dev/null
@@ -42,10 +43,13 @@ Run the [dbt and PostgreSQL rehearsal](../integrations/pilot/README.md) to see t
 ## Measure price drift
 
 ```sh
-"$sk" compare examples/price.json OnlineRetail.csv different.csv | jq .largest_change
+"$sk" compare examples/price.json OnlineRetail.csv different.csv |
+  jq '{reference, current, shape, shape_upper_bound, largest_change}'
 ```
 
-The [price policy](price.json) compares the share of valid values below each price boundary. The largest gap is at £5. The share falls from **89.09% to 70.03%**, a drop of **19.06 percentage points**. One file covers a morning and the other spans more than a year. Compare similar periods before treating that shift as a fault.
+The [price policy](price.json) compares the share of valid values below each price boundary. The largest gap is at £5. The share falls from **89.09% to 70.03%**, a drop of **19.06 percentage points**. The reference covers part of a day and the current file spans more than a year. Compare similar periods before treating that shift as a fault.
+
+Check the row counts first. The reference has 999 valid prices, the current file 971. Neither has missing or invalid prices. `shape` measures the largest gap at a known boundary. A zero means the bins agree. A null means there was too little information to compare them. A null `largest_change` alone cannot distinguish these cases. `compare` describes the files without applying minimum support or alert rules.
 
 ## Find a change hidden inside a bucket
 
@@ -77,14 +81,16 @@ jq '.budgets.max_pages = 0' examples/attention.json |
 
 ### Would the winner miss a shorter incident?
 
-Reserve a later interval with `holdout`. This synthetic drill repeats the schedule with one change. Readers see a healthy publication an hour earlier, before the winning policy would have paged. The label still requires a page.
+Reserve a later interval with `holdout`. This synthetic drill repeats the schedule with one change. Readers recover at hour 18 instead of 20. Hours 16 and 17 still warrant a page, even though service recovers before the winning policy would have paged.
 
 ```sh
 jq '
   .holdout = {first_tick:11, budgets:.budgets} |
   .observations += (.observations | map(.tick += 10)) |
   .labels += (.labels | map(.first += 10 | .last += 10)) |
-  .observations[17] = (.observations[19] | .tick = 18)
+  .observations[17] = (.observations[19] | .tick = 18) |
+  .observations[18] = (.observations[19] | .tick = 19) |
+  .labels[-2].last = 17 | .labels[-1].first = 18
 ' examples/attention.json |
   "$sk" call route_backtest |
   jq '{selected, training_winner:.holdout.training_winner,
@@ -100,7 +106,7 @@ Use actual later observations for evaluation. Define both periods’ absolute bu
 ```sh
 (
   set -eu
-  stage=$(mktemp -d)
+  stage=$(mktemp -d "${TMPDIR:-/tmp}/sketchy.XXXXXXXX")
   trap 'rm -f "$stage/windows" "$stage/result"; rmdir "$stage"' EXIT
   "$sk" stream examples/stream-policy.json 2 4 < examples/stream.jsonl > "$stage/windows"
   "$sk" replay examples/stream-policy.json < "$stage/windows" > "$stage/result"
