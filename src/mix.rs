@@ -1,5 +1,4 @@
 //! Symmetric rate decomposition for one exhaustive partition of two windows.
-//! See research/mix.md for the centering convention and insufficient support.
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -1,5 +1,4 @@
 //! Compare two cross-tabs and fit a common association across periods.
-//! See research/joint.md for the model, support rules and interpretation.
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

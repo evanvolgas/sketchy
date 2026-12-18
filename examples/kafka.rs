@@ -1,5 +1,4 @@
 //! Finite Kafka replay for a trusted, local, uncompressed summary topic.
-//! See research/kafka.md for manifest semantics and the live smoke test.
 use anyhow::{Context, Result, ensure};
 use rskafka::client::{
     Client, ClientBuilder,

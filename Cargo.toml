@@ -5,12 +5,9 @@ edition = "2024"
 publish = false
 description = "Rust release checks for staged data with MCP and local HTTP interfaces"
 include = [
-    "/Cargo.lock", "/src/**/*.rs", "/README.md", "/assets/sketchy.svg", "/assets/sketchy-dark.svg", "/assets/mark.svg",
-    "/tests/**/*.rs", "/examples/*.rs",
-    "/examples/demo/build.json", "/integrations/pilot/orders.json",
-    "/examples/alerts.json", "/examples/attention.json", "/examples/price.json",
-    "/examples/shape.json", "/examples/stream-policy.json", "/examples/stream.jsonl",
-    "/examples/wap/audit.json", "/examples/wap/release.json", "/examples/wap/postgres.sql",
+    "/Cargo.lock", "/src/**/*.rs", "/tests/**/*.rs",
+    "/README.md", "/assets/*.svg", "/docs/*.md",
+    "/examples/**", "/integrations/pilot/orders.json",
 ]
 
 [features]
@@ -34,9 +31,4 @@ tower = {version = "0.5", features = ["util"]}
 sha2 = "0.11"
 
 [dev-dependencies]
-calamine = "0.40.0"
 rskafka = { version = "0.6", default-features = false }
-
-[[example]]
-name = "retail_gate"
-required-features = ["postgres"]

@@ -1,0 +1,45 @@
+# Frequently asked questions
+
+[Overview](../README.md) · [Runnable examples](../examples/README.md) · [MCP and HTTP](api.md)
+
+## Does drift mean the data is wrong?
+
+A sale can shift the entire price distribution. Two swapped prices can leave it unchanged. Compare equivalent periods, such as Mondays with previous Mondays, and check business rules separately. When an amount must be correct for each order, reconcile by key against an independent source. If both sources inherit the same error, that check can miss it too.
+
+## Does Sketchy assume a normal distribution?
+
+No. For numeric values, it counts how many fall below each configured boundary and reports the largest difference in shares. For categories, it compares the shares across groups. Nulls and invalid values are counted separately. Select boundaries using a trusted reference, then keep them fixed across both windows.
+
+## Is it approximate? How much data moves?
+
+The counts are exact for the rows supplied. A histogram loses detail inside a bucket. [Shape checks](../examples/README.md#find-a-change-hidden-inside-a-bucket) bound how large a hidden change could be and suggest where to count again. Those bounds describe the observed rows. They do not measure sampling uncertainty.
+
+A warehouse query can return just counts per bucket, though computing them may still scan the table. The [PostgreSQL pilot](../integrations/pilot/README.md) also reads draft rows to identify the audited version and caps drafts at 100,000 rows. The local `describe` command sorts its sample in memory.
+
+## What false-positive and false-negative rates should I expect?
+
+There is no validated production rate yet. Start in shadow mode and record missed incidents, false holds, unnecessary pages and time to detection separately. Include promotions, holidays, late inputs and known failures. Check a sample of quiet periods too, or you may never learn about the misses.
+
+Use `calibrate` to compare detection policies. It treats time outside labeled incidents as clean. Use `route_backtest` to compare notification policies. It requires full label coverage to choose one. Set a hard budget for misses, then compare interruption cost and delay. Test the winner on a later period that played no role in selection.
+
+## How can I reduce noise without delaying a severe alert?
+
+For daily data, `period: 7` compares the same weekday. Use `min_rows` to avoid acting on thin samples. For a noisy signal, set `open_after` to require repeated breaches and `close_after` to require sustained recovery. An `urgent_threshold` can open an incident on the first supported observation. In the [retail policy](../examples/price.json), a 5 percentage point increase in missing values requires two breaches, while a 25 point jump opens immediately. These are example settings.
+
+## Why would a rejected draft stay quiet?
+
+Readers may still have a good release and the team may have time to fix the draft. The [alert preview](../examples/README.md#decide-when-to-interrupt-someone) can notify the owner on rejection and propose a page at the freshness deadline or immediately on confirmed reader harm. Recovery requires a visible healthy publication. Your scheduler must report missing runs.
+
+Sketchy sends no notifications. The optional [SQLite journal](api.md#alert-journal) records proposed events and deduplicates identical retries. Your delivery system owns messages and acknowledgements.
+
+## Can I publish if dbt passed or the API returned HTTP 200?
+
+A successful dbt run covers the tests and data it saw. A successful API response means the calculation finished. Require a passing audit for the exact sealed draft. Stop on missing evidence, an error, a hold or a rejection. The [publisher](../integrations/postgres/README.md) must recheck the approved policy, draft identity and current base atomically. A changed draft needs a new audit.
+
+## Is this a database plugin? Can it monitor Kafka continuously?
+
+Sketchy runs as a separate process or a Rust library. [Backend support](../README.md#connect-a-pipeline-or-agent) varies. Most warehouses need a separate read-only query runner. The [stream example](../examples/README.md#replay-a-stream) handles partition summaries and watermarks over a finite run. Continuous ingestion, durable offsets and restart recovery belong to your stream processor today.
+
+## Where does my data go?
+
+The CLI runs locally. The HTTP server listens on loopback without authentication. Other processes on the machine can call it. MCP uses standard input and output, and your client may send tool data to a model or keep it in a transcript. Prefer aggregate counts, protect small groups and keep credentials in the collection job. Neither server executes SQL or publishes data.

@@ -1,9 +1,12 @@
 use anyhow::{Context, Result, bail, ensure};
-use sketchy::{Monitor, Policy, Window, compare, operations, server, stream};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use sketchy::{Monitor, Policy, Window, arguments::Arguments, compare, operations, server, stream};
 use std::{
     fs::File,
     io::{self, BufRead, Write},
 };
+
 const USAGE: &str = "Sketchy checks a staged data release before publication.
 
 Try sketchy demo for an offline example. Use sketchy tools --list for MCP operations.
@@ -45,7 +48,7 @@ fn help(command: Option<&str>) {
     println!("\n{detail}");
 }
 
-fn decision(value: serde_json::Value) -> Result<()> {
+fn decision(value: Value) -> Result<()> {
     let verdict = value["verdict"].as_str().context("no audit verdict")?;
     let reason = ["violations", "holds", "warnings"]
         .into_iter()
@@ -102,9 +105,22 @@ fn decision(value: serde_json::Value) -> Result<()> {
     ensure!(verdict == "pass", "release check did not pass");
     Ok(())
 }
-fn arg(args: &[String], i: usize) -> Result<&str> {
-    args.get(i).map(String::as_str).context(USAGE)
+
+// Validate object keys before deserializing into a type that could discard duplicates.
+fn read_json(input: impl io::Read) -> Result<Value> {
+    Ok(serde_json::from_reader::<_, Arguments>(input)?.0)
 }
+
+fn json_file<T: DeserializeOwned>(path: &str) -> Result<T> {
+    Ok(serde_json::from_value(read_json(File::open(path)?)?)?)
+}
+
+fn policy(path: &str) -> Result<Policy> {
+    let policy: Policy = json_file(path)?;
+    policy.validate()?;
+    Ok(policy)
+}
+
 fn print_json(value: impl serde::Serialize) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, &value)?;
@@ -112,209 +128,151 @@ fn print_json(value: impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
+fn tool(name: &str) -> Result<operations::Operation> {
+    operations::catalog()
+        .into_iter()
+        .find(|op| op.name == name)
+        .context("unknown operation, use tools --list")
+}
+
+fn tool_schema(op: operations::Operation) -> Value {
+    json!({"name":op.name, "description":op.description, "inputSchema":op.schema})
+}
+
+fn invoke(name: &str) -> Result<Value> {
+    operations::invoke(name, read_json(io::stdin().lock())?)
+}
+
+fn demo() -> Result<()> {
+    let result = sketchy::demo::demo()?;
+    let changed = &result["after_price_swap"];
+    let verdict = |v: &Value| {
+        v["verdict"]
+            .as_str()
+            .context("no demo verdict")
+            .map(str::to_uppercase)
+    };
+    println!(
+        "Orders release  ·  {} synthetic rows  ·  offline demo
+
+1. dbt passed {} required tests on the draft.
+2. Two prices swapped after the tests. The price histogram stayed identical.
+3. {} — the ledger found {} wrong amounts. Keep the previous release visible.
+   Net change {} cents · sum of absolute differences {} cents.
+4. {} — after the correction, every amount reconciles.
+
+No data was published. For the live PostgreSQL rehearsal, run bash integrations/pilot/demo.sh from the built checkout.",
+        result["rows"], result["required_tests"], verdict(changed)?, changed["ledger_errors"],
+        changed["net_cents"], changed["absolute_cents"], verdict(&result["corrected"])?,
+    );
+    Ok(())
+}
+
+fn replay(policy: Policy) -> Result<()> {
+    let mut monitor = Monitor::new(policy)?;
+    let mut empty = true;
+    for (i, line) in io::stdin().lock().lines().enumerate() {
+        let at_line = || format!("line {}", i + 1);
+        let window: Window = serde_json::from_str(&line?).with_context(at_line)?;
+        print_json(monitor.observe(window).with_context(at_line)?)?;
+        empty = false;
+    }
+    ensure!(!empty, "no windows");
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args().collect();
-    if args.len() == 1
-        || args
-            .iter()
-            .skip(1)
-            .any(|a| matches!(a.as_str(), "--help" | "-h"))
-    {
-        help(args.get(1).map(String::as_str));
+    let argv: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = argv.iter().map(String::as_str).collect();
+    if args.is_empty() || args.iter().any(|a| matches!(*a, "--help" | "-h")) {
+        help(args.first().copied());
         return Ok(());
     }
-    let cmd = arg(&args, 1)?;
-    let len = args.len();
-    match cmd {
-        "--version" | "-V" if len == 2 => {
+
+    match args.as_slice() {
+        ["--version" | "-V"] => {
             println!("sketchy {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+            Ok(())
         }
-        "demo" if len == 2 || (len == 3 && args[2] == "--json") => {
-            let result = sketchy::demo::demo()?;
-            if len == 3 {
-                return print_json(result);
-            }
-            let changed = &result["after_price_swap"];
-            println!(
-                "Orders release  ·  {} synthetic rows  ·  offline demo",
-                result["rows"]
-            );
-            println!(
-                "\n1. dbt passed {} required tests on the draft.",
-                result["required_tests"]
-            );
-            println!(
-                "2. Two prices swapped after the tests. The price histogram stayed identical."
-            );
-            println!(
-                "3. {} — the ledger found {} wrong amounts. Keep the previous release visible.",
-                changed["verdict"].as_str().unwrap().to_uppercase(),
-                changed["ledger_errors"]
-            );
-            println!(
-                "   Net change {} cents · sum of absolute differences {} cents.",
-                changed["net_cents"], changed["absolute_cents"]
-            );
-            println!(
-                "4. {} — after the correction, every amount reconciles.",
-                result["corrected"]["verdict"]
-                    .as_str()
-                    .unwrap()
-                    .to_uppercase()
-            );
-            println!(
-                "\nNo data was published. For the live PostgreSQL rehearsal, run bash integrations/pilot/demo.sh from the built checkout."
-            );
-            return Ok(());
-        }
-        "tools" if len == 3 => {
-            let tools = operations::catalog();
-            if args[2] == "--list" {
-                for op in tools {
-                    println!("{:<18} {}", op.name, op.description);
-                }
-                return Ok(());
-            }
-            let tool = tools
+        ["demo"] => demo(),
+        ["demo", "--json"] => print_json(sketchy::demo::demo()?),
+        ["mcp"] => server::mcp().await,
+        ["serve"] => server::serve(7070).await,
+        ["serve", port] => server::serve(port.parse()?).await,
+        ["tools"] => print_json(
+            operations::catalog()
                 .into_iter()
-                .find(|t| t.name == args[2])
-                .context("unknown operation, use tools --list")?;
-            return print_json(
-                serde_json::json!({"name":tool.name,"description":tool.description,"inputSchema":tool.schema}),
-            );
+                .map(tool_schema)
+                .collect::<Vec<_>>(),
+        ),
+        ["tools", "--list"] => {
+            for op in operations::catalog() {
+                println!("{:<18} {}", op.name, op.description);
+            }
+            Ok(())
+        }
+        ["tools", name] => print_json(tool_schema(tool(name)?)),
+        ["call", name] => print_json(invoke(tool(name)?.name)?),
+        ["gate"] => decision(invoke("audit")?),
+        ["gate", "release"] => decision(invoke("audit_release")?),
+        #[cfg(feature = "history")]
+        ["journal", "record", db, name] => {
+            let preview = serde_json::from_value(read_json(io::stdin().lock())?)?;
+            print_json(sketchy::journal::record(db.as_ref(), name, preview)?)
         }
         #[cfg(feature = "history")]
-        "journal" if (len == 5 && args[2] == "record") || (len == 4 && args[2] == "read") => {
-            let args_json =
-                serde_json::from_reader::<_, sketchy::arguments::Arguments>(io::stdin().lock())?.0;
-            let path = std::path::Path::new(&args[3]);
-            let result = match args[2].as_str() {
-                "record" if len == 5 => {
-                    sketchy::journal::record(path, &args[4], serde_json::from_value(args_json)?)?
-                }
-                "read" if len == 4 => {
-                    serde_json::from_value::<sketchy::journal::Query>(args_json)?.read(path)?
-                }
-                _ => bail!(USAGE),
-            };
-            return print_json(result);
+        ["journal", "read", db] => {
+            let query: sketchy::journal::Query =
+                serde_json::from_value(read_json(io::stdin().lock())?)?;
+            print_json(query.read(db.as_ref())?)
         }
         #[cfg(feature = "postgres")]
-        "pg-policy" if len == 3 || len == 4 => {
-            let job: sketchy::pg::Job = serde_json::from_value(
-                serde_json::from_reader::<_, sketchy::arguments::Arguments>(File::open(&args[2])?)?
-                    .0,
-            )?;
-            let p = if len == 4 {
-                Some(serde_json::from_value::<sketchy::dbt::Contract>(
-                    serde_json::from_reader::<_, sketchy::arguments::Arguments>(File::open(
-                        &args[3],
-                    )?)?
-                    .0,
-                )?)
-            } else {
-                None
-            };
-            return print_json(serde_json::json!({"policy_digest":job.policy_digest(p.as_ref())?}));
+        ["pg-policy", path, rest @ ..] if rest.len() <= 1 => {
+            let job: sketchy::pg::Job = json_file(path)?;
+            let contract = rest.first().map(|p| json_file(p)).transpose()?;
+            print_json(json!({"policy_digest":job.policy_digest(contract.as_ref())?}))
         }
         #[cfg(feature = "postgres")]
-        "pg-audit" if len == 3 || len == 6 => {
-            let job: sketchy::pg::Job = serde_json::from_value(
-                serde_json::from_reader::<_, sketchy::arguments::Arguments>(File::open(&args[2])?)?
-                    .0,
-            )?;
-            let review = if len == 6 {
+        ["pg-audit", path, rest @ ..] if matches!(rest.len(), 0 | 3) => {
+            let job: sketchy::pg::Job = json_file(path)?;
+            let review = if let [policy, target, code] = rest {
                 Some(sketchy::dbt::load(
-                    args[3].as_ref(),
-                    args[4].as_ref(),
-                    args[5].parse()?,
+                    policy.as_ref(),
+                    target.as_ref(),
+                    code.parse()?,
                 )?)
             } else {
                 None
             };
             let dsn = std::env::var("SKETCHY_PG_DSN")
                 .context("set SKETCHY_PG_DSN in the job environment")?;
-            let receipt = job.run(&dsn, review).await?;
-            return decision(receipt);
+            decision(job.run(&dsn, review).await?)
         }
-        "dbt-check" if len == 5 => {
-            let report =
-                sketchy::dbt::load(args[2].as_ref(), args[3].as_ref(), args[4].parse()?)?.run()?;
-            return decision(serde_json::to_value(report)?);
+        ["dbt-check", policy, target, code] => {
+            let review = sketchy::dbt::load(policy.as_ref(), target.as_ref(), code.parse()?)?;
+            decision(serde_json::to_value(review.run()?)?)
         }
-        "gate" if len == 2 || (len == 3 && args[2] == "release") => {
-            let op = if len == 2 { "audit" } else { "audit_release" };
-            let receipt = operations::invoke(
-                op,
-                serde_json::from_reader::<_, sketchy::arguments::Arguments>(io::stdin().lock())?.0,
-            )?;
-            return decision(receipt);
+        ["describe", column, file] => print_json(sketchy::describe(File::open(file)?, column)?),
+        ["profile", path, tick, file] => {
+            let p = policy(path)?;
+            let counts = p.layout.profile(File::open(file)?)?;
+            print_json(operations::window(p, tick.parse()?, counts))
         }
-        "mcp" if len == 2 => return server::mcp().await,
-        "serve" if len == 2 || len == 3 => {
-            let port = args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(7070);
-            return server::serve(port).await;
+        ["compare", path, base, current] => {
+            let p = policy(path)?;
+            let base = p.layout.profile(File::open(base)?)?;
+            let now = p.layout.profile(File::open(current)?)?;
+            print_json(compare(&p.layout, &base, 1, &now)?)
         }
-        "tools" if len == 2 => {
-            let tools = operations::catalog().into_iter().map(|o| {
-                serde_json::json!({"name":o.name,"description":o.description,"inputSchema":o.schema})
-            }).collect::<Vec<_>>();
-            return print_json(tools);
-        }
-        "call" if len == 3 => {
-            ensure!(
-                operations::catalog().iter().any(|op| op.name == args[2]),
-                "unknown operation, use tools --list"
-            );
-            let request =
-                serde_json::from_reader::<_, sketchy::arguments::Arguments>(io::stdin().lock())?.0;
-            return print_json(operations::invoke(&args[2], request)?);
-        }
-        "describe" if len == 4 => {
-            return print_json(sketchy::describe(File::open(&args[3])?, &args[2])?);
-        }
-        "profile" | "compare" if len == 5 => (),
-        "replay" if len == 3 => (),
-        "stream" if len == 4 || len == 5 => (),
-        _ => bail!(USAGE),
-    }
-    let policy: Policy = serde_json::from_reader(File::open(&args[2])?)?;
-    policy.validate()?;
-    match cmd {
-        "profile" => {
-            let counts = policy.layout.profile(File::open(&args[4])?)?;
-            print_json(operations::window(policy, args[3].parse()?, counts))?;
-        }
-        "compare" => {
-            let base = policy.layout.profile(File::open(&args[3])?)?;
-            let now = policy.layout.profile(File::open(&args[4])?)?;
-            print_json(compare(&policy.layout, &base, 1, &now)?)?;
-        }
-        "replay" => {
-            let mut monitor = Monitor::new(policy)?;
-            let mut empty = true;
-            for (i, line) in io::stdin().lock().lines().enumerate() {
-                let w: Window =
-                    serde_json::from_str(&line?).with_context(|| format!("line {}", i + 1))?;
-                print_json(
-                    monitor
-                        .observe(w)
-                        .with_context(|| format!("line {}", i + 1))?,
-                )?;
-                empty = false;
-            }
-            ensure!(!empty, "no windows");
-        }
-        "stream" => stream::run_checked(
-            policy,
-            args[3].parse()?,
-            args.get(4).map(|s| s.parse()).transpose()?,
+        ["replay", path] => replay(policy(path)?),
+        ["stream", path, partitions, ticks @ ..] if ticks.len() <= 1 => stream::run_checked(
+            policy(path)?,
+            partitions.parse()?,
+            ticks.first().map(|s| s.parse()).transpose()?,
             io::stdin().lock(),
             io::stdout().lock(),
-        )?,
-        _ => unreachable!(),
+        ),
+        _ => bail!(USAGE),
     }
-    Ok(())
 }

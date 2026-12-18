@@ -1,5 +1,4 @@
 //! Bounded event-time aggregation of already-profiled partition batches.
-//! See research/streaming.md for the adapter contract and recovery procedure.
 
 use crate::{Counts, Layout, Policy, Window};
 use anyhow::{Context, Result, ensure};

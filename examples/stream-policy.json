@@ -1,14 +1,14 @@
 {
   "series": "orders.v1",
-  "layout": { "column": "price", "cuts": [10] },
+  "layout": {"column": "price", "cuts": [10]},
   "train": 1,
   "min_rows": 10,
   "period": 1,
   "open_after": 2,
   "close_after": 2,
   "rules": [
-    { "signal": "shape", "threshold": 0.25, "action": "review" },
-    { "signal": "nulls", "threshold": 0.10, "action": "incident" },
-    { "signal": "volume", "threshold": 0.5, "action": "review" }
+    {"signal": "shape", "threshold": 0.25, "action": "review"},
+    {"signal": "nulls", "threshold": 0.1, "action": "incident"},
+    {"signal": "volume", "threshold": 0.5, "action": "review"}
   ]
 }

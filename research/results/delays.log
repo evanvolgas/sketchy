@@ -1,8 +1,0 @@
-ticks 2880 cycles 40 truth_rows 3028421
-method,changed,wrong_count,hidden_by_count,spurious_shape,missed_spike_ticks,extra_spike_ticks,certified_event_hits,delay_sum_ticks
-arrival,1681,1470,211,50,0,0,NA,NA
-dedup,1103,878,225,48,0,0,NA,NA
-event0,702,702,0,323,0,0,29,87
-event2,689,689,0,298,0,0,29,87
-event20,42,42,0,0,0,0,40,47
-event8,317,317,0,3,0,0,32,96

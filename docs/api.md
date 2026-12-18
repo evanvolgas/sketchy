@@ -1,0 +1,110 @@
+# Using Sketchy from an agent or a local job
+
+Build with `cargo build --locked --release`. The CLI, MCP and HTTP share [one catalog](../src/operations.rs). For example, the contents of [audit.json](../examples/wap/audit.json) are the entire input for each of these calls.
+
+| Interface | How to run the audit |
+|---|---|
+| CLI | `target/release/sketchy call audit < examples/wap/audit.json` |
+| MCP | Call `audit` with the JSON object as its arguments |
+| HTTP | POST the same object to `/v1/audit` as `application/json` |
+
+Expect `verdict: pass` with a price warning. Inspect the verdict on every successful call. The PostgreSQL collector and journal writer run only from the CLI. Neither server reads caller-supplied paths or executes SQL.
+
+## MCP
+
+Configure a client to launch `sketchy mcp`. Replace the path with the absolute path to your executable. For a client that accepts a JSON server map, the entry looks like this.
+
+```json
+{
+  "mcpServers": {
+    "sketchy": {
+      "command": "/absolute/path/to/target/release/sketchy",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Use `tools/list` to discover input schemas. Try asking your agent to run `shape_check` with the contents of [shape.json](../examples/shape.json) and explain why an identical histogram could hide a change. Supply the JSON itself. The server cannot open the file.
+
+The [Rust SDK](https://github.com/modelcontextprotocol/rust-sdk) handles the protocol. The server reserves stdout for JSON-RPC. Check `isError` before reading `structuredContent`. The text output repeats the result. Unknown tools and invalid cursors produce protocol errors. Invalid arguments produce [tool errors](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling).
+
+## HTTP
+
+Run `target/release/sketchy serve 7070`. The API binds only to `127.0.0.1` and prints its address on stderr. Use port 0 for an automatically assigned port. In a second terminal, try these requests with curl and jq.
+
+```sh
+curl -sS --fail-with-body http://127.0.0.1:7070/health | jq
+curl -sS --fail-with-body http://127.0.0.1:7070/v1/tools | jq -r '.tools[].name'
+curl -sS --fail-with-body http://127.0.0.1:7070/v1/profile \
+  --header 'Content-Type: application/json' --data-binary @- <<'JSON'
+{
+  "policy": {
+    "series": "lines.price.v1",
+    "layout": {"column": "price", "cuts": [0, 5, 100]},
+    "train": 8, "min_rows": 200, "period": 7,
+    "open_after": 2, "close_after": 2,
+    "rules": [{"signal": "nulls", "threshold": 0.05, "action": "incident"}]
+  },
+  "tick": 0,
+  "csv": "price,qty\n3,2\n0,8\n,1\nNaN,3\n100,1\n"
+}
+JSON
+```
+
+The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five rows are enough to describe a distribution. They are below this example's minimum support for training. The threshold here is illustrative.
+
+`GET /health` reports process readiness and version. `GET /v1/tools` returns an object with a `tools` array including the input JSON Schemas. For each tool, send `POST /v1/{name}` with the arguments directly as a JSON object. Success returns the result directly. Inspect one schema locally with `target/release/sketchy tools NAME`.
+
+## Tool reference
+
+| Name | Arguments | Result and interpretation |
+|---|---|---|
+| `dbt_review` | `policy`, `manifest`, `run_results`, `exit_code` | [Artifact review](../integrations/dbt/README.md) for small, approved PostgreSQL dbt Core builds. Prefer `dbt-check` locally to avoid sending private SQL. |
+| `route_backtest` | Schedule, observations, candidates, labels, costs and budgets | [Costs, missed incidents, coverage and selection](../examples/attention.json). An incomplete review prevents selection. |
+| `journal_history` | `name`, optional `after_tick`, `limit`, `all_ticks` | Only when [configured at startup](#alert-journal). Returns proposed transitions and current state. |
+| `release_observation` | scheduled `dataset`, `scope`, `tick`, `receipt`, optional `visible`, `incident`, `impact_confirmed` | [Match the current head](#alert-journal) and produce one routing observation. |
+| `alert_preview` | `owner`, `dataset`, `last_good_tick`, `warn_after_ticks`, `page_after_ticks`, `observations` | [Dry-run timeline](../examples/alerts.json). One owner notice, page and resolution per episode at most by default. An independent impact generation can cause an additional page. |
+| `shape_check` | `threshold`, `min_rows`, `original`, optional `refined` | [Bounds on the full numeric distribution gap](../examples/shape.json), with optional reconciliation of a finer recount. Each pair contains `reference` and `current` windows. |
+| `audit` | `revision`, `contract`, `tick`, `expected_rows`, `checks`, `profiles` | [Single-scope WAP decision](../examples/wap/audit.json) and evidence. |
+| `audit_release` | `base_commit`, `candidate_commit`, `manifest`, `outputs`, `limits`, `checks` | One decision across all outputs and cross-table checks. |
+| `recheck` | `audit`, `audit_id`, `current` | Recompute the result and check publisher-supplied identity. Always enforce eligibility again at commit. |
+| `mix` | `reference`, `current`, `min_trials` | Rate decomposition by group, composition, and unsupported contribution. |
+| `joint` | `rows`, `columns`, `reference`, `current` | Dependence change between fields from two complete paired count tables. |
+| `gradual` | `policy`, `windows`, `signal`, `direction`, `allowance`, `threshold`, `lookback` | Directional cumulative change for supported consecutive measurements. |
+| `describe` | `column`, inline `csv` | Numeric reference quantiles, invalid and null counts, suggested fixed layout and histogram. Nearest ranks use finite observations only. This operation sorts the sample in memory. |
+| `profile` | `policy`, `tick`, inline `csv` with header | One window. Submit only a complete file. Empty fields count as null. |
+| `sql_plan` | `policy`, `tick`, `plan` | A `sql` string for one aggregate query. Review its scope and run it with a separate read-only job. |
+| `sql_batch` | `policies`, `tick`, `plan`, optionally `row`, `complete` and original `plan_id` | One SQL statement with a plan ID, or a `windows` array if given the returned row. First count is the shared total, followed by nulls, invalids and bins for each policy in order. |
+| `decode` | `policy`, `tick`, `plan`, `row`, `complete` | A window. Pass counts in query order including the independent total. Assert completeness only after confirming finality. |
+| `compare` | `policy`, `reference`, `current` | Evidence for two complete compatible windows. A shift has no inherent severity. |
+| `replay` | `policy`, `windows` in increasing tick order | A `decisions` array including training, gaps, evidence and incident transitions. Include the training history on every invocation. |
+| `calibrate` | `candidates`, `windows`, inclusive incident `labels`, `costs`, `max_misses`, `max_false_opens` | Scores in input order and the selected zero-based index, or null when no candidate meets both budgets. Supply fully adjudicated history. Test the selection on separate data. |
+
+For example, a plan can be `{"dialect":"postgres","relation":"invoices","tick_column":"window_id"}`. For the profile above the matching decode row is `[5,1,1,0,2,0,1]`. See the [query builder](../src/sql.rs) for type and dialect constraints. The [integration test](../tests/server.rs) walks from a SQL plan through decoding, comparison and replay to a calibrated decision on a synthetic null spike.
+
+## Alert journal
+
+Run a dry run from the repository root. A second identical write returns six duplicates and no new events.
+
+```sh
+work=$(mktemp -d)
+db="$work/orders.db"
+target/release/sketchy journal record "$db" orders.hourly < examples/alerts.json
+target/release/sketchy journal record "$db" orders.hourly < examples/alerts.json
+echo '{"name":"orders.hourly"}' | target/release/sketchy journal read "$db"
+```
+
+Set `SKETCHY_JOURNAL` to the absolute path of an existing journal when launching MCP or HTTP to enable read-only `journal_history`. The job owns the schedule and writes. Use a distinct schedule name per dataset, scope and policy. Provide one observation per scheduled close, including missing jobs. A conflicting retry fails. Follow `after_tick` while `more` is true.
+
+Use `release_observation` to match an audit with the publisher's current visible revision. Provide the expected dataset, scope and tick independently. Omit `visible` if the draft has not been published. Recovery also requires explicit healthy monitor and reader checks. Under the default policy, a single confirmed healthy close clears the episode. Set `recovery_ticks` to require a longer streak. This can merge unrelated incidents.
+
+Supply `impact_generation` only for independently confirmed reader harm. Repeat the same positive number for reports of the same incident and increase it for distinct new harm. A fresh number can trigger another page during the open episode. A job attempt ID would overcount incidents.
+
+## Operational limits
+
+- The [server](../src/server.rs) caps HTTP JSON bodies and MCP input lines at 2 MiB and checks serialized tool payloads against 4 MiB before adding protocol framing. See the [Axum body limit](https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html). MCP envelopes include a second text copy of results. Use CLI streaming replay for long histories. Splitting a history into independent replay calls resets training and incident state.
+- Four calculations can run concurrently per server process. The server declines additional work while all slots are busy. An already running calculation can finish after cancellation. These are local resource limits, with no durable queue or distributed guarantees.
+- HTTP tool errors return an `error` string. Common statuses include 400 for malformed JSON, 403 for rejected origin or host, 404 for unknown tool, 413 for an oversized body, 415 for the wrong content type, 422 for invalid arguments and 503 for saturation. Retry saturation with backoff. Keep the original history when retrying.
+- Use a trusted machine. HTTP has no authentication or TLS. It rejects requests with an Origin header or a Host other than localhost or 127.0.0.1. Any local process can still call it. Keep the port private. The endpoint serves plain JSON. MCP clients launch a separate stdio process.
+- Inline CSV can enter a model transcript. Prefer source-side aggregation for sensitive datasets. Even counts, labels and small groups may reveal information. Treat supplied text as data, review generated SQL and keep credentials outside the tools.

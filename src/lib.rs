@@ -4,7 +4,28 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::Read;
 
+pub mod alerts;
+pub mod arguments;
+pub mod attention;
+pub mod calibration;
+pub mod dbt;
+pub mod demo;
+pub mod gradual;
+pub mod joint;
+#[cfg(feature = "history")]
+pub mod journal;
+pub mod mix;
 mod monitor;
+mod observation;
+pub mod operations;
+#[cfg(feature = "postgres")]
+pub mod pg;
+pub mod server;
+pub mod shape;
+pub mod sql;
+pub mod stream;
+pub mod wap;
+
 pub use monitor::*;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
@@ -319,28 +340,3 @@ pub fn compare(layout: &Layout, base: &Counts, windows: u64, now: &Counts) -> Re
     }
     Ok(out)
 }
-pub mod calibration;
-pub mod operations;
-pub mod server;
-pub mod sql;
-pub mod stream;
-
-pub mod arguments;
-pub mod gradual;
-pub mod joint;
-pub mod mix;
-pub mod wap;
-
-pub mod alerts;
-pub mod shape;
-
-pub mod dbt;
-
-#[cfg(feature = "postgres")]
-pub mod pg;
-
-pub mod attention;
-pub mod demo;
-#[cfg(feature = "history")]
-pub mod journal;
-mod observation;

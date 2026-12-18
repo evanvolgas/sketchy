@@ -1,36 +1,80 @@
 {
   "revision": {
-    "dataset": "orders", "scope": "day=2026-12-17",
-    "base_revision": "rev-40", "base_generation": 8,
-    "candidate_revision": "rev-41", "candidate_digest": "demo-manifest-41"
+    "dataset": "orders",
+    "scope": "day=2026-12-17",
+    "base_revision": "rev-40",
+    "base_generation": 8,
+    "candidate_revision": "rev-41",
+    "candidate_digest": "demo-manifest-41"
   },
   "contract": {
     "mode": "replace",
     "limits": {"duplicate_keys": 0, "unit_mismatches": 0},
-    "fields": [{
-      "policy": {
-        "series": "price_usd.v1", "layout": {"column": "price", "cuts": [5,100]},
-        "train": 2, "period": 1, "min_rows": 100,
-        "open_after": 2, "close_after": 2,
-        "rules": [
-          {"signal":"shape","threshold":0.12,"action":"review"},
-          {"signal":"tail","threshold":0.02,"action":"incident"}
-        ]
-      },
-      "max_nulls": 0, "max_invalid": 0,
-      "hold_on_review": false, "max_replacement_shape": 0.25
-    }]
+    "fields": [
+      {
+        "policy": {
+          "series": "price_usd.v1",
+          "layout": {"column": "price", "cuts": [5, 100]},
+          "train": 2,
+          "period": 1,
+          "min_rows": 100,
+          "open_after": 2,
+          "close_after": 2,
+          "rules": [
+            {"signal": "shape", "threshold": 0.12, "action": "review"},
+            {"signal": "tail", "threshold": 0.02, "action": "incident"}
+          ]
+        },
+        "max_nulls": 0,
+        "max_invalid": 0,
+        "hold_on_review": false,
+        "max_replacement_shape": 0.25
+      }
+    ]
   },
-  "tick": 42, "expected_rows": 1000,
+  "tick": 42,
+  "expected_rows": 1000,
   "checks": {"duplicate_keys": 0, "unit_mismatches": 0},
   "profiles": {
     "price_usd.v1": {
       "history": [
-        {"series":"price_usd.v1","layout":{"column":"price","cuts":[5,100]},"tick":40,"complete":true,"bins":[750,240,10],"nulls":0,"invalid":0},
-        {"series":"price_usd.v1","layout":{"column":"price","cuts":[5,100]},"tick":41,"complete":true,"bins":[770,220,10],"nulls":0,"invalid":0}
+        {
+          "series": "price_usd.v1",
+          "layout": {"column": "price", "cuts": [5, 100]},
+          "tick": 40,
+          "complete": true,
+          "bins": [750, 240, 10],
+          "nulls": 0,
+          "invalid": 0
+        },
+        {
+          "series": "price_usd.v1",
+          "layout": {"column": "price", "cuts": [5, 100]},
+          "tick": 41,
+          "complete": true,
+          "bins": [770, 220, 10],
+          "nulls": 0,
+          "invalid": 0
+        }
       ],
-      "published":{"series":"price_usd.v1","layout":{"column":"price","cuts":[5,100]},"tick":42,"complete":true,"bins":[750,240,10],"nulls":0,"invalid":0},
-      "candidate":{"series":"price_usd.v1","layout":{"column":"price","cuts":[5,100]},"tick":42,"complete":true,"bins":[600,390,10],"nulls":0,"invalid":0}
+      "published": {
+        "series": "price_usd.v1",
+        "layout": {"column": "price", "cuts": [5, 100]},
+        "tick": 42,
+        "complete": true,
+        "bins": [750, 240, 10],
+        "nulls": 0,
+        "invalid": 0
+      },
+      "candidate": {
+        "series": "price_usd.v1",
+        "layout": {"column": "price", "cuts": [5, 100]},
+        "tick": 42,
+        "complete": true,
+        "bins": [600, 390, 10],
+        "nulls": 0,
+        "invalid": 0
+      }
     }
   }
 }

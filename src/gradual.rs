@@ -1,4 +1,4 @@
-//! Directional, finite-memory CUSUM on seasonal residuals. See research/gradual.md.
+//! Directional, finite-memory CUSUM on seasonal residuals.
 use crate::{Monitor, Policy, Signal, Window};
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;

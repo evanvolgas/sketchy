@@ -176,80 +176,23 @@ fn postgres_uses_grouping_only_for_one_wide_numeric_profile() {
     assert!(p.query(&numeric, 0).is_err());
 }
 
-// Disposable local containers. No host ports, mounts or user database credentials.
+mod support;
+
 mod live {
     use super::*;
-    use std::process::{Command, Output};
-    struct Container(String);
+    use support::Container;
 
-    impl Drop for Container {
-        fn drop(&mut self) {
-            let _ = Command::new("docker").args(["rm", "-f", &self.0]).output();
-        }
+    fn postgres_db(network: &str) -> Container {
+        Container::postgres(network, "--pull=missing", " ", 500)
     }
 
-    fn checked(output: Output) -> String {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
+    fn counts(line: &str) -> Vec<u64> {
+        line.split_whitespace()
+            .map(|s| s.parse().unwrap())
+            .collect()
     }
 
-    fn start(image: &str, env: &str, network: &str) -> Container {
-        let id = checked(
-            Command::new("docker")
-                .args(["run", "--rm", "-d", "--network", network, "-e", env, image])
-                .output()
-                .unwrap(),
-        );
-        Container(id.trim().into())
-    }
-
-    fn execute(container: &Container, client: &[&str], sql: &str) -> Output {
-        Command::new("docker")
-            .args(["exec", &container.0])
-            .args(client)
-            .arg(sql)
-            .output()
-            .unwrap()
-    }
-
-    fn wait_ready(container: &Container, client: &[&str], ready: &str) {
-        assert!(
-            (0..120).any(|_| {
-                let out = execute(container, client, ready);
-                if out.status.success() && out.stdout == b"1\n" {
-                    return true;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                false
-            }),
-            "database startup timed out"
-        );
-    }
-
-    const PG_CLIENT: &[&str] = &[
-        "psql",
-        "-U",
-        "postgres",
-        "-XAtq",
-        "-F",
-        " ",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-c",
-    ];
-    const PG_READY: &str = "SELECT 1 WHERE current_setting('listen_addresses') <> ''";
-
-    fn run(dialect: Dialect, image: &str, env: &str, client: &[&str], ty: &str, extra: &str) {
-        let container = start(image, env, "none");
-        let ready = match dialect {
-            Dialect::Postgres => PG_READY,
-            _ => "SELECT 1 WHERE @@skip_networking = 0",
-        };
-        wait_ready(&container, client, ready);
+    fn run(dialect: Dialect, container: Container, ty: &str, extra: &str) {
         let p = plan(dialect);
         let num = policy(false);
         let cat = policy(true);
@@ -270,15 +213,7 @@ mod live {
             p.batch_query(&batch, 42).unwrap(),
             p.query(&num, 42).unwrap()
         );
-        let output = checked(execute(&container, client, &sql));
-        let rows: Vec<Vec<u64>> = output
-            .lines()
-            .map(|line| {
-                line.split_whitespace()
-                    .map(|s| s.parse().unwrap())
-                    .collect()
-            })
-            .collect();
+        let rows: Vec<_> = container.query(&sql).lines().map(counts).collect();
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0], [8, 1, 0, 1, 1, 1, 1, 1, 2]);
         assert_eq!(rows[1], [0; 8]);
@@ -312,15 +247,7 @@ mod live {
                 INSERT INTO orders (window_id,price) VALUES (41,999),(42,NULL),(42,-2),(42,-1.5),
                 (42,-0.1),(42,0),(42,0.2),(42,10),(42,120),(42,'NaN'),(42,'inf'),(42,'-inf');
                 {}; {};", p.query(&wide, 42).unwrap(), p.query(&wide, 43).unwrap());
-            let output = checked(execute(&container, client, &stmt));
-            let results = output
-                .lines()
-                .map(|line| {
-                    line.split_whitespace()
-                        .map(|s| s.parse::<u64>().unwrap())
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>();
+            let results: Vec<_> = container.query(&stmt).lines().map(counts).collect();
             assert_eq!(results.len(), 2);
             assert_eq!(
                 p.decode(&wide, 42, &results[0]).unwrap().counts,
@@ -334,18 +261,15 @@ mod live {
     #[ignore = "starts a disposable PostgreSQL 17 container"]
     fn postgres_refinement() {
         use sketchy::operations::invoke;
-        let container = start("postgres:17", "POSTGRES_HOST_AUTH_METHOD=trust", "none");
-        wait_ready(&container, PG_CLIENT, PG_READY);
+        let container = postgres_db("none");
         // No other session writes to this isolated fixture. Record both price
         // windows once and measure exactly those rows on both passes.
-        checked(execute(
-            &container,
-            PG_CLIENT,
+        container.query(
             "CREATE TABLE orders AS
             SELECT t AS window_id, CASE WHEN i < 9300 THEN (i * 10000 / 9300)
               WHEN t = 1 THEN 410 ELSE 485 END AS price
             FROM generate_series(1,2) AS t CROSS JOIN generate_series(0,9999) AS i",
-        ));
+        );
         let plan = plan(Dialect::Postgres);
         let mut policy = policy(false);
         policy.series = "price_cents".into();
@@ -353,10 +277,7 @@ mod live {
         let collect = |policy: &Policy| {
             let one = |tick| {
                 let sql = plan.query(policy, tick).unwrap();
-                let row = checked(execute(&container, PG_CLIENT, &sql))
-                    .split_whitespace()
-                    .map(|s| s.parse().unwrap())
-                    .collect::<Vec<u64>>();
+                let row = counts(&container.query(&sql));
                 plan.decode(policy, tick, &row).unwrap()
             };
             json!({"reference":one(1),"current":one(2)})
@@ -383,9 +304,7 @@ mod live {
     fn postgres() {
         run(
             Dialect::Postgres,
-            "postgres:17",
-            "POSTGRES_HOST_AUTH_METHOD=trust",
-            PG_CLIENT,
+            postgres_db("none"),
             "DOUBLE PRECISION",
             "INSERT INTO orders VALUES (42,'NaN',NULL),(42,'Infinity',NULL),(42,'-Infinity',NULL);",
         );
@@ -394,11 +313,10 @@ mod live {
     #[test]
     #[ignore = "starts a disposable MySQL 8.4 container"]
     fn mysql() {
-        run(
-            Dialect::MySql,
-            "mysql:8.4",
-            "MYSQL_ALLOW_EMPTY_PASSWORD=yes",
-            &[
+        let db = Container::start(
+            "none",
+            &["-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", "mysql:8.4"],
+            vec![
                 "mysql",
                 "--default-character-set=utf8mb4",
                 "-uroot",
@@ -406,32 +324,29 @@ mod live {
                 "mysql",
                 "-e",
             ],
-            "DOUBLE",
-            "",
         );
+        db.wait_ready("SELECT 1 WHERE @@skip_networking = 0", 500);
+        run(Dialect::MySql, db, "DOUBLE", "");
     }
 
     #[test]
     #[ignore = "starts Trino 484 plus an isolated PostgreSQL 17 Iceberg catalog"]
     fn iceberg() {
-        let trino = start("trinodb/trino:484", "CATALOG_MANAGEMENT=dynamic", "none");
-        // The metadata DB shares only this disposable Trino container's loopback.
-        let pg = start(
-            "postgres:17",
-            "POSTGRES_HOST_AUTH_METHOD=trust",
-            &format!("container:{}", trino.0),
+        let trino = Container::start(
+            "none",
+            &["-e", "CATALOG_MANAGEMENT=dynamic", "trinodb/trino:484"],
+            vec!["trino", "--output-format", "TSV", "--execute"],
         );
-        wait_ready(&pg, PG_CLIENT, PG_READY);
-        checked(execute(&pg,PG_CLIENT,
+        // The metadata DB shares only this disposable Trino container's loopback.
+        let pg = postgres_db(&format!("container:{}", trino.id));
+        pg.query(
           "CREATE TABLE iceberg_tables (catalog_name text, table_namespace text, table_name text,
            metadata_location text, previous_metadata_location text, iceberg_type text,
            PRIMARY KEY (catalog_name, table_namespace, table_name));
            CREATE TABLE iceberg_namespace_properties (catalog_name text, namespace text, property_key text,
-           property_value text, PRIMARY KEY (catalog_name, namespace, property_key))"));
-        let cli = &["trino", "--output-format", "TSV", "--execute"];
-        wait_ready(&trino, cli, "SELECT 1");
-        let query = |sql: &str| checked(execute(&trino, cli, sql));
-        let setup = query(
+           property_value text, PRIMARY KEY (catalog_name, namespace, property_key))");
+        trino.wait_ready("SELECT 1", 500);
+        let setup = trino.query(
             r#"
           CREATE CATALOG lake USING iceberg WITH (
              "iceberg.catalog.type"='jdbc',
@@ -452,7 +367,7 @@ mod live {
         p.snapshot_id = Some(setup.lines().last().unwrap().into());
         let num = p.query(&policy(false), 42).unwrap();
         let cat = p.query(&policy(true), 42).unwrap();
-        let output = query(&format!(
+        let output = trino.query(&format!(
             "DELETE FROM lake.raw.orders WHERE country='uk'; {num}; {cat};
              SELECT count(*) FROM lake.raw.orders WHERE window_id=42;"
         ));

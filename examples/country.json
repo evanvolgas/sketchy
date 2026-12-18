@@ -1,7 +1,0 @@
-{
-  "series": "retail.lines.country.v1",
-  "layout": {"column":"Country", "levels":["United Kingdom","France","Australia","Netherlands"]},
-  "train": 8, "min_rows": 200, "period": 7,
-  "open_after": 2, "close_after": 2,
-  "rules":[{"signal":"shape","threshold":0.08,"action":"review"}]
-}

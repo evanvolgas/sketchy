@@ -37,37 +37,20 @@
       },
       "contract": {
         "mode": "replace",
-        "limits": {
-          "duplicate_keys": 0,
-          "unit_mismatches": 0
-        },
+        "limits": {"duplicate_keys": 0, "unit_mismatches": 0},
         "fields": [
           {
             "policy": {
               "series": "price_usd.v1",
-              "layout": {
-                "column": "price",
-                "cuts": [
-                  5,
-                  100
-                ]
-              },
+              "layout": {"column": "price", "cuts": [5, 100]},
               "train": 2,
               "period": 1,
               "min_rows": 100,
               "open_after": 2,
               "close_after": 2,
               "rules": [
-                {
-                  "signal": "shape",
-                  "threshold": 0.12,
-                  "action": "review"
-                },
-                {
-                  "signal": "tail",
-                  "threshold": 0.02,
-                  "action": "incident"
-                }
+                {"signal": "shape", "threshold": 0.12, "action": "review"},
+                {"signal": "tail", "threshold": 0.02, "action": "incident"}
               ]
             },
             "max_nulls": 0,
@@ -79,87 +62,44 @@
       },
       "tick": 42,
       "expected_rows": 1000,
-      "checks": {
-        "duplicate_keys": 0,
-        "unit_mismatches": 0
-      },
+      "checks": {"duplicate_keys": 0, "unit_mismatches": 0},
       "profiles": {
         "price_usd.v1": {
           "history": [
             {
               "series": "price_usd.v1",
-              "layout": {
-                "column": "price",
-                "cuts": [
-                  5,
-                  100
-                ]
-              },
+              "layout": {"column": "price", "cuts": [5, 100]},
               "tick": 40,
               "complete": true,
-              "bins": [
-                750,
-                240,
-                10
-              ],
+              "bins": [750, 240, 10],
               "nulls": 0,
               "invalid": 0
             },
             {
               "series": "price_usd.v1",
-              "layout": {
-                "column": "price",
-                "cuts": [
-                  5,
-                  100
-                ]
-              },
+              "layout": {"column": "price", "cuts": [5, 100]},
               "tick": 41,
               "complete": true,
-              "bins": [
-                770,
-                220,
-                10
-              ],
+              "bins": [770, 220, 10],
               "nulls": 0,
               "invalid": 0
             }
           ],
           "published": {
             "series": "price_usd.v1",
-            "layout": {
-              "column": "price",
-              "cuts": [
-                5,
-                100
-              ]
-            },
+            "layout": {"column": "price", "cuts": [5, 100]},
             "tick": 42,
             "complete": true,
-            "bins": [
-              750,
-              240,
-              10
-            ],
+            "bins": [750, 240, 10],
             "nulls": 0,
             "invalid": 0
           },
           "candidate": {
             "series": "price_usd.v1",
-            "layout": {
-              "column": "price",
-              "cuts": [
-                5,
-                100
-              ]
-            },
+            "layout": {"column": "price", "cuts": [5, 100]},
             "tick": 42,
             "complete": true,
-            "bins": [
-              600,
-              390,
-              10
-            ],
+            "bins": [600, 390, 10],
             "nulls": 0,
             "invalid": 0
           }
@@ -177,37 +117,20 @@
       },
       "contract": {
         "mode": "replace",
-        "limits": {
-          "duplicate_keys": 0,
-          "unit_mismatches": 0
-        },
+        "limits": {"duplicate_keys": 0, "unit_mismatches": 0},
         "fields": [
           {
             "policy": {
               "series": "price_usd.v1",
-              "layout": {
-                "column": "price",
-                "cuts": [
-                  5,
-                  100
-                ]
-              },
+              "layout": {"column": "price", "cuts": [5, 100]},
               "train": 2,
               "period": 1,
               "min_rows": 100,
               "open_after": 2,
               "close_after": 2,
               "rules": [
-                {
-                  "signal": "shape",
-                  "threshold": 0.12,
-                  "action": "review"
-                },
-                {
-                  "signal": "tail",
-                  "threshold": 0.02,
-                  "action": "incident"
-                }
+                {"signal": "shape", "threshold": 0.12, "action": "review"},
+                {"signal": "tail", "threshold": 0.02, "action": "incident"}
               ]
             },
             "max_nulls": 0,
@@ -219,87 +142,44 @@
       },
       "tick": 42,
       "expected_rows": 1000,
-      "checks": {
-        "duplicate_keys": 0,
-        "unit_mismatches": 0
-      },
+      "checks": {"duplicate_keys": 0, "unit_mismatches": 0},
       "profiles": {
         "price_usd.v1": {
           "history": [
             {
               "series": "price_usd.v1",
-              "layout": {
-                "column": "price",
-                "cuts": [
-                  5,
-                  100
-                ]
-              },
+              "layout": {"column": "price", "cuts": [5, 100]},
               "tick": 40,
               "complete": true,
-              "bins": [
-                750,
-                240,
-                10
-              ],
+              "bins": [750, 240, 10],
               "nulls": 0,
               "invalid": 0
             },
             {
               "series": "price_usd.v1",
-              "layout": {
-                "column": "price",
-                "cuts": [
-                  5,
-                  100
-                ]
-              },
+              "layout": {"column": "price", "cuts": [5, 100]},
               "tick": 41,
               "complete": true,
-              "bins": [
-                770,
-                220,
-                10
-              ],
+              "bins": [770, 220, 10],
               "nulls": 0,
               "invalid": 0
             }
           ],
           "published": {
             "series": "price_usd.v1",
-            "layout": {
-              "column": "price",
-              "cuts": [
-                5,
-                100
-              ]
-            },
+            "layout": {"column": "price", "cuts": [5, 100]},
             "tick": 42,
             "complete": true,
-            "bins": [
-              750,
-              240,
-              10
-            ],
+            "bins": [750, 240, 10],
             "nulls": 0,
             "invalid": 0
           },
           "candidate": {
             "series": "price_usd.v1",
-            "layout": {
-              "column": "price",
-              "cuts": [
-                5,
-                100
-              ]
-            },
+            "layout": {"column": "price", "cuts": [5, 100]},
             "tick": 42,
             "complete": true,
-            "bins": [
-              750,
-              240,
-              10
-            ],
+            "bins": [750, 240, 10],
             "nulls": 0,
             "invalid": 0
           }
@@ -307,10 +187,6 @@
       }
     }
   },
-  "limits": {
-    "orphan_payment_keys": 0
-  },
-  "checks": {
-    "orphan_payment_keys": 3
-  }
+  "limits": {"orphan_payment_keys": 0},
+  "checks": {"orphan_payment_keys": 3}
 }

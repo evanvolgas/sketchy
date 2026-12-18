@@ -1,12 +1,37 @@
 {
-  "dataset":"orders", "owner":"commerce-data", "last_good_tick":0,
-  "warn_after_ticks":3, "page_after_ticks":4,
-  "observations":[
-    {"tick":1,"verdict":"hold","published":false,"reason":"Waiting on a partition"},
-    {"tick":2,"verdict":"reject","published":false,"reason":"Three payments have no matching order"},
-    {"tick":3,"verdict":"reject","published":false,"reason":"Same three payments still unmatched"},
-    {"tick":4,"verdict":"pass","published":false,"reason":"Corrected draft passed but lacks a publication receipt"},
-    {"tick":5,"published":false,"reason":"No job heartbeat"},
-    {"tick":6,"verdict":"pass","published":true,"incident":false,"impact_confirmed":false,"reason":"All payments reconcile and readers see the new release"}
+  "dataset": "orders",
+  "owner": "commerce-data",
+  "last_good_tick": 0,
+  "warn_after_ticks": 3,
+  "page_after_ticks": 4,
+  "observations": [
+    {"tick": 1, "verdict": "hold", "published": false, "reason": "Waiting on a partition"},
+    {
+      "tick": 2,
+      "verdict": "reject",
+      "published": false,
+      "reason": "Three payments have no matching order"
+    },
+    {
+      "tick": 3,
+      "verdict": "reject",
+      "published": false,
+      "reason": "Same three payments still unmatched"
+    },
+    {
+      "tick": 4,
+      "verdict": "pass",
+      "published": false,
+      "reason": "Corrected draft passed but lacks a publication receipt"
+    },
+    {"tick": 5, "published": false, "reason": "No job heartbeat"},
+    {
+      "tick": 6,
+      "verdict": "pass",
+      "published": true,
+      "incident": false,
+      "impact_confirmed": false,
+      "reason": "All payments reconcile and readers see the new release"
+    }
   ]
 }

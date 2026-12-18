@@ -1,5 +1,5 @@
 //! Disposable end-to-end PostgreSQL audit and guarded publication.
-//! See research/publication.md. Requires Docker and a local postgres:17 image.
+//! Requires Docker and a local postgres:17 image.
 use serde_json::{Value, json};
 use sketchy::{
     Policy, Window,
@@ -8,76 +8,15 @@ use sketchy::{
 };
 use std::{
     io::Write,
-    process::{Command, Output, Stdio},
-    thread,
-    time::Duration,
+    process::{Command, Stdio},
 };
 
-struct Pg(String);
-
-impl Drop for Pg {
-    fn drop(&mut self) {
-        let _ = Command::new("docker").args(["rm", "-f", &self.0]).output();
-    }
-}
-
-fn checked(out: Output) -> String {
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
+mod support;
+use support::Container as Pg;
 
 impl Pg {
-    fn start() -> Self {
-        let db = Self(checked(
-            Command::new("docker")
-                .args([
-                    "run",
-                    "--rm",
-                    "--pull=never",
-                    "-d",
-                    "--network",
-                    "none",
-                    "-e",
-                    "POSTGRES_HOST_AUTH_METHOD=trust",
-                    "postgres:17",
-                ])
-                .output()
-                .unwrap(),
-        ));
-        for _ in 0..120 {
-            let out = db.exec("SELECT 1 WHERE current_setting('listen_addresses') <> ''");
-            if out.status.success() && checked(out) == "1" {
-                return db;
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
-        panic!("disposable PostgreSQL did not start");
-    }
-
-    fn exec(&self, sql: &str) -> Output {
-        Command::new("docker")
-            .args([
-                "exec",
-                &self.0,
-                "psql",
-                "-U",
-                "postgres",
-                "-XqAt",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-c",
-                sql,
-            ])
-            .output()
-            .unwrap()
-    }
-
     fn sql(&self, sql: &str) -> String {
-        checked(self.exec(sql))
+        self.query(sql).trim().to_owned()
     }
 
     fn install(&self, policy_digest: &str) {
@@ -223,7 +162,7 @@ impl Pg {
 #[test]
 #[ignore = "requires Docker with local postgres:17"]
 fn gated_postgres_publication() {
-    let db = Pg::start();
+    let db = Pg::postgres("none", "--pull=never", "|", 250);
     let mut template: Audit =
         serde_json::from_str(include_str!("../examples/wap/audit.json")).unwrap();
     db.install(&template.contract.digest().unwrap());

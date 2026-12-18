@@ -1,6 +1,0 @@
-{"scenario":"valid","dbt_exit":0,"verdict":"pass","checks":{"test.sketchy_demo.ledger_matches":0,"test.sketchy_demo.unique_order_keys":0},"holds":[],"violations":[]}
-{"scenario":"failed","dbt_exit":1,"verdict":"reject","checks":{"test.sketchy_demo.ledger_matches":2,"test.sketchy_demo.unique_order_keys":0},"holds":["require a successful dbt build"],"violations":["test.sketchy_demo.ledger_matches reported 2 failures"]}
-{"scenario":"omitted","dbt_exit":0,"verdict":"hold","checks":{"test.sketchy_demo.unique_order_keys":0},"holds":["test.sketchy_demo.ledger_matches did not run"],"violations":[]}
-{"scenario":"empty","dbt_exit":0,"verdict":"hold","checks":{"test.sketchy_demo.ledger_matches":0,"test.sketchy_demo.unique_order_keys":0},"holds":["require a full build without empty, sample or defer"],"violations":[]}
-{"scenario":"masked","dbt_exit":0,"verdict":"hold","checks":{"test.sketchy_demo.ledger_matches":0,"test.sketchy_demo.unique_order_keys":0},"holds":["test.sketchy_demo.ledger_matches must count all violations without a filter or limit"],"violations":[]}
-{"scenario":"changed","dbt_exit":0,"verdict":"pass","checks":{"test.sketchy_demo.ledger_matches":0,"test.sketchy_demo.unique_order_keys":0},"holds":[],"violations":[]}

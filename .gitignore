@@ -10,6 +10,9 @@ __pycache__/
 # Build products and local research scratch space
 /target/
 /.local/
+/research/
+/integrations/*/observed.jsonl
+/integrations/dbt/results.jsonl
 *.db
 *.db-shm
 *.db-wal
