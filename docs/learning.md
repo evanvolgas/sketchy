@@ -78,6 +78,28 @@ echo '{"name":"orders.price","first":140,"last":140,
 
 The review uses the original decisions, budget and costs. It never writes labels or retrains. Choose an interval long enough to include the events and the budget span. Store the file privately. It contains the frozen model, a fingerprint per input and per-tick measurements. Disk use grows with history. Use signed 64-bit nonnegative ticks. See [read-only access from MCP and HTTP](api.md#shadow-history).
 
+## Can the average hide a burst of alerts?
+
+Suppose three scheduled promotions change which prices sell. The owner verified every order was correct. Replay 60 clean days in two jobs. Each promotion moves 200 orders into the higher price bucket.
+
+```sh
+"$sk" watch init "$db" orders.promos < "$work/fit.json"
+for first in 140 170; do
+  jq --argjson start "$first" '. as $h | {windows: [
+    range($start; $start + 30) as $t |
+    $h.history[70 + ($t % 7)] + {series: $h.series, layout: $h.layout, tick: $t, complete: true}
+    | if ($t == 161 or $t == 168 or $t == 175)
+      then .bins[0] -= 200 | .bins[1] += 200 else . end
+  ]}' "$work/history.json" | "$sk" watch append "$db" orders.promos | jq .openings
+done
+echo '{"name":"orders.promos","first":140,"last":199,"incidents":[]}' |
+  "$sk" watch read "$db" | jq '.review | {unmatched_opens, peak_unmatched_opens, blockers}'
+```
+
+The first job opens two incidents and the second opens one. Each job looks fine on its own. The average is 1.5 per 30 days, but days 161, 168 and 175 fall within a single 30-day span. The combined review reports `peak_unmatched_opens: 3` and `interruption_budget_exceeded`.
+
+Keep the policy in shadow while investigating. Check legitimate sales separately from known failures. If a policy stays too noisy or Sketchy abstains, keep independent release checks in place and track which failures would have no detector. A quiet interval alone gives no evidence of sensitivity.
+
 ## Resume a partitioned stream
 
 Use a separate watch for the same orders example. Two partitions each report 600 rows on day 140. A partition sends disjoint counts and then a watermark confirming its final row count. Run each call in a separate process.
