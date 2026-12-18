@@ -16,9 +16,11 @@ fn rescale<'a>(cells: impl IntoIterator<Item = &'a mut u64>, from: u64, to: u64)
 }
 
 /// Severity is a fraction of valid rows for shape and tail, all rows otherwise.
-/// Reverse moves mass to the first bin or drops volume. Other faults only rise.
+/// Alternate numeric directions. For category shifts cycle through feasible
+/// targets including OTHER, spreading the early trials across large dictionaries.
 /// An impossible fault or one rounding to zero is unavailable for evaluation.
-pub(super) fn perturb(w: &Window, signal: Signal, severity: f64, reverse: bool) -> Option<Window> {
+pub(super) fn perturb(w: &Window, signal: Signal, severity: f64, variant: usize) -> Option<Window> {
+    let reverse = !variant.is_multiple_of(2);
     if !w.complete || !severity.is_finite() || severity <= 0.0 {
         return None;
     }
@@ -42,9 +44,20 @@ pub(super) fn perturb(w: &Window, signal: Signal, severity: f64, reverse: bool) 
     }
     let mut out = w.clone();
     let c = &mut out.counts;
+    // Work through references in label order so rounding and target selection
+    // are stable under dictionary permutations. Never reorder the stored bins.
+    let mut cells: Vec<_> = c.bins.iter_mut().enumerate().collect();
+    if !w.layout.levels.is_empty() {
+        cells.sort_unstable_by_key(|(i, _)| w.layout.levels.get(*i));
+    }
+    let counts = |(_, count)| count;
     match signal {
         Signal::Nulls | Signal::Invalid => {
-            rescale(&mut c.bins, valid, valid.checked_sub(change)?);
+            rescale(
+                cells.into_iter().map(counts),
+                valid,
+                valid.checked_sub(change)?,
+            );
             if signal == Signal::Nulls {
                 c.nulls += change;
             } else {
@@ -52,13 +65,24 @@ pub(super) fn perturb(w: &Window, signal: Signal, severity: f64, reverse: bool) 
             }
         }
         Signal::Shape | Signal::Tail => {
-            let (target, donors) = if signal == Signal::Shape && reverse {
-                c.bins.split_first_mut()?
+            let index = if !w.layout.levels.is_empty() {
+                let mut targets: Vec<_> = (0..cells.len())
+                    .filter(|&i| valid - *cells[i].1 >= change)
+                    .collect();
+                targets.sort_unstable_by_key(|i| i.reverse_bits());
+                targets[variant.checked_rem(targets.len())?]
+            } else if signal == Signal::Shape && reverse {
+                0
             } else {
-                c.bins.split_last_mut()?
+                cells.len() - 1
             };
+            let (_, target) = cells.remove(index);
             let available = valid - *target;
-            rescale(donors, available, available.checked_sub(change)?);
+            rescale(
+                cells.into_iter().map(counts),
+                available,
+                available.checked_sub(change)?,
+            );
             *target += change;
         }
         Signal::Volume => {
@@ -67,7 +91,10 @@ pub(super) fn perturb(w: &Window, signal: Signal, severity: f64, reverse: bool) 
             } else {
                 rows.checked_add(change)?
             };
-            let cells = c.bins.iter_mut().chain([&mut c.nulls, &mut c.invalid]);
+            let cells = cells
+                .into_iter()
+                .map(counts)
+                .chain([&mut c.nulls, &mut c.invalid]);
             rescale(cells, rows, to);
         }
     }
@@ -101,16 +128,16 @@ mod tests {
     #[test]
     fn faults_are_measured_in_the_requested_units() {
         let w = sample();
-        for (signal, reverse, bins, nulls, invalid) in [
-            (Signal::Nulls, false, [8, 15, 37], 35, 5),
-            (Signal::Invalid, false, [8, 15, 37], 15, 25),
-            (Signal::Volume, false, [12, 24, 60], 18, 6),
-            (Signal::Volume, true, [8, 16, 40], 12, 4),
-            (Signal::Shape, true, [26, 15, 39], 15, 5),
-            (Signal::Shape, false, [5, 9, 66], 15, 5),
-            (Signal::Tail, true, [5, 9, 66], 15, 5),
+        for (signal, variant, bins, nulls, invalid) in [
+            (Signal::Nulls, 0, [8, 15, 37], 35, 5),
+            (Signal::Invalid, 0, [8, 15, 37], 15, 25),
+            (Signal::Volume, 0, [12, 24, 60], 18, 6),
+            (Signal::Volume, 1, [8, 16, 40], 12, 4),
+            (Signal::Shape, 1, [26, 15, 39], 15, 5),
+            (Signal::Shape, 0, [5, 9, 66], 15, 5),
+            (Signal::Tail, 1, [5, 9, 66], 15, 5),
         ] {
-            let out = perturb(&w, signal, 0.2, reverse).unwrap();
+            let out = perturb(&w, signal, 0.2, variant).unwrap();
             assert_eq!(
                 out.counts,
                 Counts {
@@ -132,47 +159,82 @@ mod tests {
     }
 
     #[test]
+    fn category_shifts_preserve_labels_and_reach_every_target() {
+        let mut w = sample();
+        w.layout.cuts.clear();
+        w.layout.levels = vec!["b".into(), "a".into()];
+        let mut swapped = w.clone();
+        swapped.layout.levels.swap(0, 1);
+        swapped.counts.bins.swap(0, 1);
+        let mut reached = [false; 3];
+        for variant in 0..3 {
+            for signal in [Signal::Shape, Signal::Nulls, Signal::Volume] {
+                let a = perturb(&w, signal, 0.2, variant).unwrap();
+                let mut b = perturb(&swapped, signal, 0.2, variant).unwrap();
+                b.counts.bins.swap(0, 1);
+                assert_eq!(a.counts, b.counts);
+                if signal == Signal::Shape {
+                    assert_eq!(a.layout, w.layout);
+                    assert_eq!(a.counts.valid(), 80);
+                    for (i, &n) in a.counts.bins.iter().enumerate() {
+                        reached[i] |= n == w.counts.bins[i] + 16;
+                    }
+                }
+            }
+        }
+        assert!(reached.into_iter().all(|hit| hit));
+        w.counts.bins = vec![0, 80, 0];
+        for variant in 0..3 {
+            let out = perturb(&w, Signal::Shape, 1.0, variant).unwrap();
+            assert_eq!(out.counts.valid(), 80);
+            assert_eq!(out.counts.bins[1], 0);
+        }
+        w.counts.bins = vec![20, 40, 20];
+        assert!(perturb(&w, Signal::Shape, 1.0, 0).is_none());
+    }
+
+    #[test]
     fn skip_unrepresentable_faults() {
         let mut w = sample();
-        assert!(perturb(&w, Signal::Tail, 0.4, false).is_none());
-        assert!(perturb(&w, Signal::Nulls, 0.81, false).is_none());
-        assert!(perturb(&w, Signal::Shape, 0.001, true).is_none());
+        assert!(perturb(&w, Signal::Tail, 0.4, 0).is_none());
+        assert!(perturb(&w, Signal::Nulls, 0.81, 0).is_none());
+        assert!(perturb(&w, Signal::Shape, 0.001, 1).is_none());
         w.layout.cuts.clear();
         w.layout.levels = vec!["a".into(), "b".into()];
-        assert!(perturb(&w, Signal::Tail, 0.1, false).is_none());
-        assert!(perturb(&w, Signal::Invalid, 0.1, false).is_none());
-        assert!(perturb(&w, Signal::Shape, 0.1, false).is_some());
+        assert!(perturb(&w, Signal::Tail, 0.1, 0).is_none());
+        assert!(perturb(&w, Signal::Invalid, 0.1, 0).is_none());
+        assert!(perturb(&w, Signal::Shape, 0.1, 0).is_some());
         w.complete = false;
-        assert!(perturb(&w, Signal::Shape, 0.1, false).is_none());
+        assert!(perturb(&w, Signal::Shape, 0.1, 0).is_none());
     }
 
     #[test]
     fn exact_at_capacity_and_deterministic() {
         let mut w = sample();
         w.counts.bins[0] = (1 << 52) - 90;
-        let doubled = perturb(&w, Signal::Volume, 1.0, false).unwrap();
+        let doubled = perturb(&w, Signal::Volume, 1.0, 0).unwrap();
         assert_eq!(doubled.counts.rows(), 1 << 53);
         assert_eq!(doubled.counts.bins[0], (1 << 53) - 180);
         assert_eq!(
             doubled.counts,
-            perturb(&w, Signal::Volume, 1.0, false).unwrap().counts
+            perturb(&w, Signal::Volume, 1.0, 0).unwrap().counts
         );
         for severity in [f64::MAX, f64::NAN, 0.1] {
-            assert!(perturb(&doubled, Signal::Volume, severity, false).is_none());
+            assert!(perturb(&doubled, Signal::Volume, severity, 0).is_none());
         }
-        let empty = perturb(&doubled, Signal::Volume, 1.0, true).unwrap();
+        let empty = perturb(&doubled, Signal::Volume, 1.0, 1).unwrap();
         assert_eq!(empty.counts.rows(), 0);
-        assert!(perturb(&empty, Signal::Volume, 1.0, false).is_none());
+        assert!(perturb(&empty, Signal::Volume, 1.0, 0).is_none());
         let saturated = perturb(
             &w,
             Signal::Nulls,
             w.counts.valid() as f64 / w.counts.rows() as f64,
-            false,
+            0,
         )
         .unwrap();
         assert_eq!(saturated.counts.valid(), 0);
-        assert!(perturb(&saturated, Signal::Nulls, 0.1, false).is_none());
+        assert!(perturb(&saturated, Signal::Nulls, 0.1, 0).is_none());
         w.counts.bins[0] = u64::MAX;
-        assert!(perturb(&w, Signal::Volume, 1.0, true).is_none());
+        assert!(perturb(&w, Signal::Volume, 1.0, 1).is_none());
     }
 }

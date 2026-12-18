@@ -40,6 +40,16 @@ pub struct Layout {
 }
 
 impl Layout {
+    // JSON intermediaries may drop a negative sign on zero. Give newly
+    // learned policies and SQL history plans one stable representation.
+    pub(crate) fn normalize_zeros(&mut self) {
+        for x in &mut self.cuts {
+            if *x == 0. {
+                *x = 0.;
+            }
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(!self.column.is_empty(), "empty column name");
         ensure!(
@@ -257,14 +267,26 @@ pub struct Evidence {
     pub volume: Option<f64>,
 }
 
+// Each profile is bounded to 2^53 rows. Subtract cross-products before
+// rounding so a one-row shift near a large baseline remains measurable.
+fn share_delta(old: u64, old_total: u64, new: u64, new_total: u64) -> i128 {
+    i128::from(new) * i128::from(old_total) - i128::from(old) * i128::from(new_total)
+}
+
+fn share_change(old: u64, old_total: u64, new: u64, new_total: u64) -> f64 {
+    share_delta(old, old_total, new, new_total) as f64
+        / (u128::from(old_total) * u128::from(new_total)) as f64
+}
+
 /// Compare conditional distributions of valid rows separately from data quality.
 pub fn compare(layout: &Layout, base: &Counts, windows: u64, now: &Counts) -> Result<Evidence> {
     layout.validate()?;
     base.validate(layout)?;
     now.validate(layout)?;
     ensure!(windows > 0, "empty reference");
-    let (n, m) = (base.valid() as f64, now.valid() as f64);
-    let (a, b) = (base.rows() as f64, now.rows() as f64);
+    let (nv, mv) = (base.valid(), now.valid());
+    let (n, m) = (nv as f64, mv as f64);
+    let (a, b) = (base.rows(), now.rows());
     let mut out = Evidence {
         reference: base.clone(),
         distribution_reference: None,
@@ -276,19 +298,23 @@ pub fn compare(layout: &Layout, base: &Counts, windows: u64, now: &Counts) -> Re
         peak_bin: None,
         largest_change: None,
         tail: None,
-        nulls: (a > 0. && b > 0.).then(|| now.nulls as f64 / b - base.nulls as f64 / a),
-        invalid: (a > 0. && b > 0.).then(|| now.invalid as f64 / b - base.invalid as f64 / a),
-        volume: (a > 0.).then(|| b / (a / windows as f64) - 1.),
+        nulls: (a > 0 && b > 0).then(|| share_change(base.nulls, a, now.nulls, b)),
+        invalid: (a > 0 && b > 0).then(|| share_change(base.invalid, a, now.invalid, b)),
+        volume: (a > 0)
+            .then(|| (i128::from(b) * i128::from(windows) - i128::from(a)) as f64 / a as f64),
     };
     if n > 0. && m > 0. {
         let mut peak = 0.;
         let mut distance = 0.;
+        let mut moved = 0_i128;
         let (mut left, mut right) = (0, 0);
         for (i, (&x, &y)) in base.bins.iter().zip(&now.bins).enumerate() {
-            let delta = y as f64 / m - x as f64 / n;
-            let gap = if layout.cuts.is_empty() {
-                distance += delta.abs() / 2.;
-                delta.abs()
+            let change = if layout.cuts.is_empty() {
+                // Total variation equals the sum of positive changes.
+                // Round once so reordering levels cannot change the score.
+                let delta = share_delta(x, nv, y, mv);
+                moved += delta.max(0);
+                delta as f64 / (n * m)
             } else {
                 // At an unknown cut inside this bin each CDF is between its
                 // start and its end. Bound both directions, rounding outward.
@@ -304,13 +330,14 @@ pub fn compare(layout: &Layout, base: &Counts, windows: u64, now: &Counts) -> Re
                     out.refine_bin = Some(i);
                 }
                 if i == layout.cuts.len() {
-                    out.tail = Some(delta);
+                    out.tail = Some(share_change(x, nv, y, mv));
                     break;
                 }
-                let gap = (right as f64 / m - left as f64 / n).abs();
-                distance = f64::max(distance, gap);
-                gap
+                let change = share_change(left, nv, right, mv);
+                distance = f64::max(distance, change.abs());
+                change
             };
+            let gap = change.abs();
             if gap > peak {
                 peak = gap;
                 out.peak_bin = Some(i);
@@ -333,9 +360,12 @@ pub fn compare(layout: &Layout, base: &Counts, windows: u64, now: &Counts) -> Re
                     below: layout.cuts.get(i).copied(),
                     reference_share,
                     current_share,
-                    delta_pp: 100. * (current_share - reference_share),
+                    delta_pp: 100. * change,
                 });
             }
+        }
+        if layout.cuts.is_empty() {
+            distance = moved as f64 / (n * m);
         }
         out.shape = Some(distance.min(1.));
     }

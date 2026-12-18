@@ -370,13 +370,14 @@ impl HistoryPlan {
         let Self {
             plan,
             series,
-            layout,
+            mut layout,
             first,
             last,
             rows,
             complete,
             plan_id,
         } = self;
+        layout.normalize_zeros();
         layout.validate()?;
         ensure!(!series.trim().is_empty(), "empty series");
         let source = plan.source(&layout, last)?;

@@ -30,6 +30,7 @@ pub(super) struct Block<'a> {
     rows: Vec<Row>,
     labels: &'a [Interval],
     scenarios: Vec<Scenario>,
+    coverage: Coverage,
 }
 
 #[derive(Clone, Serialize)]
@@ -38,6 +39,7 @@ struct Scenario {
     change: f64,
     duration: usize,
     tested: usize,
+    tested_phases: usize,
     skipped: usize,
     missed: usize,
     delay_ticks: usize,
@@ -88,7 +90,15 @@ impl Feedback {
         );
         let mut score = Score {
             ticks: decisions.len(),
-            full_budget_span: decisions.len() as u64 >= self.budget_ticks,
+            coverage: Coverage::measure(
+                policy,
+                self.budget_ticks,
+                decisions.iter().map(|d| {
+                    let label = labels.get(labels.partition_point(|l| l.last < d.tick));
+                    let background = label.is_none_or(|l| l.first > d.tick);
+                    (d.tick, background, d.signals.iter().map(|r| r.value))
+                }),
+            ),
             missed: labels.len(),
             ..Score::default()
         };
@@ -104,8 +114,6 @@ impl Feedback {
                     .iter()
                     .any(|s| s.signal == signal && s.transition == Some("opened"))
             });
-            score.unsupported_ticks +=
-                usize::from(d.evidence.is_none() || d.signals.iter().any(|s| s.value.is_none()));
             score.review_ticks += usize::from(d.status == "review");
             score.record(
                 d.tick,
@@ -138,6 +146,46 @@ impl State {
     }
 }
 
+#[derive(Clone, Default, Serialize)]
+struct Coverage {
+    unsupported_ticks: usize,
+    supported_background_ticks: usize,
+    supported_background_phases: usize,
+    longest_supported_run: usize,
+    full_budget_span: bool,
+}
+
+impl Coverage {
+    // For the joint alert budget a quiet tick must have evidence for
+    // every selected rule. A labeled outage can still earn a targeted hit.
+    fn measure(
+        policy: &Policy,
+        span: u64,
+        rows: impl Iterator<Item = (u64, bool, impl Iterator<Item = Option<f64>>)>,
+    ) -> Self {
+        let mut result = Self::default();
+        let mut phases = vec![false; policy.period as usize];
+        let mut run = 0;
+        for (tick, background, readings) in rows {
+            let supported = readings.flatten().count() == policy.rules.len();
+            if !supported {
+                result.unsupported_ticks += 1;
+                run = 0;
+                continue;
+            }
+            run += 1;
+            result.longest_supported_run = result.longest_supported_run.max(run);
+            if background {
+                result.supported_background_ticks += 1;
+                phases[(tick % policy.period) as usize] = true;
+            }
+        }
+        result.supported_background_phases = phases.iter().filter(|&&v| v).count();
+        result.full_budget_span = result.longest_supported_run as u64 >= span;
+        result
+    }
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Score {
     ticks: usize,
@@ -148,8 +196,8 @@ pub(super) struct Score {
     peak_unmatched_opens: usize,
     background_active_ticks: usize,
     background_ticks: usize,
-    unsupported_ticks: usize,
-    full_budget_span: bool,
+    #[serde(flatten)]
+    coverage: Coverage,
     review_ticks: usize,
     pub cost: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,6 +254,11 @@ impl Score {
         if self.missed > max_misses {
             self.blockers.push("miss_budget_exceeded");
         }
+        if self.coverage.supported_background_ticks * 10 < self.background_ticks * 9
+            || self.coverage.unsupported_ticks == self.ticks
+        {
+            self.blockers.push("insufficient_signal_coverage");
+        }
         self.cost = c.miss * self.missed as f64
             + c.false_open * self.unmatched_opens as f64
             + c.late_tick * self.delay_ticks as f64
@@ -242,6 +295,7 @@ impl<'a> Block<'a> {
         windows: &[Window],
         labels: &'a [Interval],
         held_out: bool,
+        budget_ticks: u64,
     ) -> Result<Self> {
         let first = windows[0].tick;
         let measure = |w: &Window| -> Result<Values> {
@@ -264,6 +318,17 @@ impl<'a> Block<'a> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let coverage = Coverage::measure(
+            p,
+            budget_ticks,
+            rows.iter().enumerate().map(|(i, r)| {
+                (
+                    first + i as u64,
+                    r.incident.is_none(),
+                    r.actual.iter().copied(),
+                )
+            }),
+        );
         let mut scenarios = vec![];
         for (rule_index, rule) in p.rules.iter().enumerate() {
             let signal = rule.signal;
@@ -287,34 +352,45 @@ impl<'a> Block<'a> {
                     change,
                     duration,
                     tested: 0,
+                    tested_phases: 0,
                     skipped: 0,
                     missed: 0,
                     delay_ticks: 0,
                 };
-                let starts = rows
-                    .windows(duration)
-                    .enumerate()
-                    .filter(|(_, slice)| slice.iter().all(|r| r.incident.is_none()))
-                    .map(|(i, _)| i)
-                    .collect::<Vec<_>>();
-                let n = starts.len().min(12);
-                for k in 0..n {
-                    let i = starts[(2 * k + usize::from(held_out)) * starts.len() / (2 * n)];
-                    let reverse = (k % 2 == 0) ^ held_out;
-                    let Some(fault) = windows[i..i + duration]
-                        .iter()
-                        .map(|w| perturb(w, signal, change, reverse))
-                        .collect::<Option<Vec<_>>>()
-                    else {
-                        scenario.skipped += 1;
-                        continue;
-                    };
-                    rows[i].trials.push(Trial {
-                        rule: rule_index,
-                        group: scenarios.len(),
-                        changed: fault.iter().map(measure).collect::<Result<_>>()?,
-                    });
-                    scenario.tested += 1;
+                // A regular stride can repeatedly hit the same weekday. Balance
+                // trials within each phase, with both directions when possible.
+                let period = p.period as usize;
+                let mut starts = vec![Vec::new(); period];
+                for (i, slice) in rows.windows(duration).enumerate() {
+                    if slice.iter().all(|r| r.incident.is_none()) {
+                        starts[i % period].push(i);
+                    }
+                }
+                let mut variant = usize::from(held_out);
+                for (phase, indices) in starts.iter().enumerate() {
+                    let n = indices.len().min(2 * 6_usize.div_ceil(period));
+                    let before = scenario.tested;
+                    for k in 0..n {
+                        // Stagger the selected cycle across successive phases.
+                        let shift = (phase + usize::from(held_out)) % 2;
+                        let i = indices[(2 * k + shift) * indices.len() / (2 * n)];
+                        variant += 1;
+                        let Some(fault) = windows[i..i + duration]
+                            .iter()
+                            .map(|w| perturb(w, signal, change, variant))
+                            .collect::<Option<Vec<_>>>()
+                        else {
+                            scenario.skipped += 1;
+                            continue;
+                        };
+                        rows[i].trials.push(Trial {
+                            rule: rule_index,
+                            group: scenarios.len(),
+                            changed: fault.iter().map(measure).collect::<Result<_>>()?,
+                        });
+                        scenario.tested += 1;
+                    }
+                    scenario.tested_phases += usize::from(scenario.tested > before);
                 }
                 scenarios.push(scenario);
             }
@@ -324,6 +400,7 @@ impl<'a> Block<'a> {
             rows,
             labels,
             scenarios,
+            coverage,
         })
     }
 
@@ -338,7 +415,7 @@ impl<'a> Block<'a> {
     pub fn score(&self, request: &Learn, policy: &Policy, state: &mut State) -> Score {
         let mut score = Score {
             ticks: self.rows.len(),
-            full_budget_span: self.rows.len() as u64 >= request.budget_ticks,
+            coverage: self.coverage.clone(),
             missed: self.labels.len(),
             synthetic: self.scenarios.clone(),
             ..Score::default()
@@ -367,7 +444,6 @@ impl<'a> Block<'a> {
                     scenario.missed += 1;
                 }
             }
-            score.unsupported_ticks += usize::from(row.actual.contains(&None));
             let opened = state.step(policy, &row.actual);
             score.review_ticks += usize::from(state.streaks.iter().any(Streak::breached));
             let label = row.incident.map(|idx| &self.labels[idx]);
@@ -391,14 +467,10 @@ impl<'a> Block<'a> {
         if score.background_ticks < 8 {
             score.blockers.push("too_little_background");
         }
-        if policy.rules.iter().enumerate().any(|(idx, _)| {
-            self.rows
-                .iter()
-                .filter(|r| r.incident.is_none() && r.actual[idx].is_some())
-                .count()
-                < 8
-        }) {
-            score.blockers.push("insufficient_signal_coverage");
+        if score.coverage.supported_background_ticks < 8
+            || score.coverage.supported_background_phases < policy.period as usize
+        {
+            score.blockers.push("insufficient_seasonal_background");
         }
         if score.background_active_ticks * 10 > score.background_ticks {
             score

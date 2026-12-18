@@ -384,3 +384,24 @@ fn shape_warmup_never_blocks_volume_and_never_scores_itself() {
     assert_eq!(e.distribution_reference.unwrap().nulls, 0);
     assert_eq!(e.reference.nulls, 98);
 }
+
+#[test]
+fn share_differences_survive_rounding_near_one() {
+    use sketchy::{Counts, Layout, compare};
+    let n = 1u64 << 52;
+    let layout = Layout {
+        column: "price".into(),
+        cuts: vec![1.],
+        levels: vec![],
+    };
+    let counts = |a| Counts {
+        bins: vec![a, 1],
+        nulls: 0,
+        invalid: 0,
+    };
+    let evidence = compare(&layout, &counts(n - 1), 1, &counts(n)).unwrap();
+    let expected = 1. / (n as f64 * (n + 1) as f64);
+    assert_eq!(evidence.shape, Some(expected));
+    assert_eq!(evidence.tail, Some(-expected));
+    assert_eq!(evidence.largest_change.unwrap().delta_pp, 100. * expected);
+}

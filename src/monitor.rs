@@ -146,12 +146,10 @@ impl Streak {
     }
     pub(crate) fn update(&mut self, policy: &Policy, rule: &Rule, value: Option<f64>) -> Reading {
         let was_active = self.active;
-        // Proportions are subtracted before comparison. Allow for binary64
-        // rounding at a boundary, e.g. 30% minus 20% against 10 pp.
+        // Allow relative rounding error at the threshold. An absolute
+        // epsilon could make one row count as two in a very large window.
         let meets = |limit: f64| {
-            value.is_some_and(|x| {
-                x > 0. && (x >= limit || limit - x <= 4. * f64::EPSILON * limit.max(1.))
-            })
+            value.is_some_and(|x| x > 0. && (x >= limit || limit - x <= 4. * f64::EPSILON * limit))
         };
         let breached = meets(rule.threshold);
         let urgent = rule.urgent_threshold.is_some_and(meets);

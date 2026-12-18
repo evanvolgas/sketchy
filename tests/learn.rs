@@ -198,3 +198,103 @@ fn later_feedback_scores_real_openings_without_changing_detection() {
     args["feedback"]["incidents"][0]["first"] = json!(139);
     assert!(invoke("shadow", args).is_err());
 }
+
+#[test]
+fn a_single_row_cannot_cross_a_two_row_threshold() {
+    let n = (1_u64 << 53) / 6;
+    let mut req = steady();
+    req["history"] = json!(vec![json!({"bins":[n/2,n-n/2],"nulls":0,"invalid":0}); 48]);
+    req["period"] = json!(4);
+    let fit = learn(req);
+    let w = |tick, nulls: u64| {
+        json!({"tick":tick,"complete":true,"layout":fit["policy"]["layout"],
+        "series":"orders","bins":[n/2-nulls,n-n/2],"nulls":nulls,"invalid":0})
+    };
+    let result = invoke(
+        "shadow",
+        json!({"policy":fit["policy"],"reference":fit["reference"],
+        "windows":[w(48,1),w(49,2)]}),
+    )
+    .unwrap();
+    assert_eq!(result["decisions"][0]["incident"], false);
+    assert_eq!(result["decisions"][1]["transition"], "opened");
+}
+
+#[test]
+fn quiet_requires_evidence_and_every_seasonal_phase() {
+    let mut req = steady();
+    req["period"] = json!(7);
+    req["signals"] = json!(["shape", "nulls"]);
+    for tick in (105..140).step_by(7) {
+        req["history"][tick] = json!({"bins":[0,0],"nulls":1000,"invalid":0});
+    }
+    let fit = learn(req);
+    assert_eq!(fit["status"], "abstain");
+    assert_eq!(fit["holdout"]["supported_background_phases"], 6);
+    assert_eq!(fit["holdout"]["supported_background_ticks"], 30);
+    assert_eq!(fit["holdout"]["longest_supported_run"], 6);
+    assert_eq!(fit["holdout"]["full_budget_span"], false);
+    assert!(
+        fit["blockers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("insufficient_seasonal_background"))
+    );
+
+    let fit = learn(steady());
+    let windows = (140..170)
+        .map(|tick| {
+            json!({
+                "tick":tick, "complete":false,"series":"orders","layout":fit["policy"]["layout"],
+                "bins":[0,0],"nulls":0,"invalid":0
+            })
+        })
+        .collect::<Vec<_>>();
+    let out = invoke("shadow", json!({"policy":fit["policy"],"reference":fit["reference"],"windows":windows,"feedback":{"incidents":[]}})).unwrap();
+    assert_eq!(out["review"]["unsupported_ticks"], 30);
+    assert_eq!(out["review"]["full_budget_span"], false);
+    assert_eq!(
+        out["review"]["blockers"],
+        json!(["insufficient_signal_coverage"])
+    );
+}
+
+#[test]
+fn a_weekly_challenge_cannot_sample_only_one_day() {
+    let mut req = steady();
+    req["history"] = json!(vec![req["history"][0].clone(); 336]);
+    req["period"] = json!(7);
+    let clean = learn(req.clone());
+    for scenario in clean["holdout"]["synthetic"].as_array().unwrap() {
+        assert_eq!(scenario["tested_phases"], 7);
+        assert_eq!(scenario["tested"], 14);
+    }
+    // Five days expect elevated nulls. Simulated +25 pp faults would
+    // disappear into that baseline. Testing only day 0 hid the misses.
+    for i in 0..168 {
+        if !matches!(i % 7, 0 | 3) {
+            spike(&mut req, i, 650);
+        }
+    }
+    let result = learn(req);
+    assert_eq!(result["status"], "abstain");
+    assert_eq!(result["tuning"]["synthetic"][3]["missed"], 10);
+}
+
+#[test]
+fn learned_policies_are_invariant_to_signal_order_and_signed_zero() {
+    let mut req = steady();
+    req["signals"] = json!(["volume", "shape", "nulls"]);
+    req["layout"]["cuts"] = json!([-0.0]);
+    let a = learn(req.clone());
+    assert_eq!(a["status"], "shadow");
+    assert!(
+        a["policy"]["layout"]["cuts"][0]
+            .as_f64()
+            .unwrap()
+            .is_sign_positive()
+    );
+    req["signals"] = json!(["nulls", "shape", "volume"]);
+    req["layout"]["cuts"] = json!([0.0]);
+    assert_eq!(a, learn(req));
+}

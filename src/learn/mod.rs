@@ -95,6 +95,7 @@ fn validate_budget(span: u64, c: Costs) -> Result<()> {
 
 impl Learn {
     fn windows(&mut self) -> Result<Vec<Window>> {
+        self.layout.normalize_zeros();
         self.layout.validate()?;
         ensure!(!self.series.trim().is_empty(), "empty series name");
         let n = self.history.len();
@@ -146,12 +147,21 @@ impl Learn {
         let half = windows.len() / 2;
         let end = windows.len() * 3 / 4;
         let numeric = !self.layout.cuts.is_empty();
-        let signals = self.signals.take().unwrap_or_else(|| {
+        let mut signals = self.signals.take().unwrap_or_else(|| {
             let mut s = vec![Signal::Shape, Signal::Nulls, Signal::Volume];
             if numeric {
                 s.push(Signal::Invalid);
             }
             s
+        });
+        // Coordinate descent is order dependent. Do not let the caller's
+        // field order change which candidate survives the search.
+        signals.sort_unstable_by_key(|s| match s {
+            Signal::Shape => 0,
+            Signal::Nulls => 1,
+            Signal::Volume => 2,
+            Signal::Invalid => 3,
+            Signal::Tail => 4,
         });
         ensure!(
             numeric || !signals.contains(&Signal::Invalid),
@@ -225,6 +235,7 @@ impl Learn {
             &windows[split..end],
             tune_labels,
             false,
+            self.budget_ticks,
         )?;
         let mut report = json!({
             "shadow_only":true, "status":"abstain", "policy":null, "reference":null,
@@ -254,6 +265,7 @@ impl Learn {
             &windows[end..],
             test_labels,
             true,
+            self.budget_ticks,
         )?;
         let mut result = test.score(&self, &policy, &mut state);
         if score.missed + result.missed > self.max_misses && result.missed <= self.max_misses {
