@@ -66,7 +66,10 @@ fn read(input: impl Read, tick_column: &str, column: &str) -> Result<Vec<Group>>
             g.invalid += 1;
         }
     }
-    ensure!(reader.get_ref().bytes <= 64 * 1024 * 1024, "learning CSV exceeds 64 MiB");
+    ensure!(
+        reader.get_ref().bytes <= 64 * 1024 * 1024,
+        "learning CSV exceeds 64 MiB"
+    );
     ensure!(groups.len() >= 48, "learning CSV needs at least 48 windows");
     Ok(groups)
 }
