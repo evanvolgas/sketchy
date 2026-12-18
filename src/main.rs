@@ -66,7 +66,12 @@ fn help(command: Option<&str>) {
         Some("journal") => {
             "Record observations from stdin or read a named schedule with a JSON query. These are proposed notifications only."
         }
-        Some("serve") => "Bind the local unauthenticated HTTP API to 127.0.0.1. Default port 7070.",
+        Some("mcp") => {
+            "Use stdio for MCP. Set SKETCHY_TOOLS to a comma-separated list to limit discovery and calls."
+        }
+        Some("serve") => {
+            "Bind the local unauthenticated HTTP API to 127.0.0.1. Default port 7070. Set SKETCHY_TOOLS to a comma-separated list to limit discovery and calls."
+        }
         Some("call") => {
             "Use tools NAME to inspect an input schema. Success means execution completed. Check the verdict separately."
         }

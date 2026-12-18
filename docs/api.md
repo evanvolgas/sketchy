@@ -27,6 +27,25 @@ Configure a client to launch `sketchy mcp`. Replace the path with the absolute p
 
 Set `SKETCHY_RELEASE` to an absolute path to a trusted multi-output release **request** before starting either server to enable [a compact read-only snapshot](release.md#let-an-agent-inspect-a-fixed-snapshot). Ask the agent to call `release_brief` with `{}` and explain the first blocker. The file stays local. Reasons, identifiers and warnings can reach the client.
 
+### Give an agent one job
+
+To expose only the release brief, add this `env` object alongside `args` in the client entry. Substitute an absolute path on the server.
+
+```json
+{
+  "env": {
+    "SKETCHY_RELEASE": "/absolute/path/to/examples/wap/release.json",
+    "SKETCHY_TOOLS": "release_brief"
+  }
+}
+```
+
+Both servers limit discovery **and calls** to the comma-separated names in `SKETCHY_TOOLS`. For a learning session try `learn,shadow,shadow_trial`. For a recovery review use `check_snapshots`. Empty, duplicate, unknown and unavailable names stop startup. Optional files for excluded tools stay unopened. Unset the variable for the full configured catalog.
+
+This applies to one server process. It leaves the standalone CLI unchanged. A client that can edit the environment or run commands independently can launch a different server. Keep file permissions and publisher controls separate.
+
+### Discover tools
+
 Use `tools/list` to discover input schemas. Try asking your agent to run `shape_check` with the contents of [shape.json](../examples/shape.json) and explain why an identical histogram could hide a change. Supply the JSON itself. The server cannot open the file.
 
 The [Rust SDK](https://github.com/modelcontextprotocol/rust-sdk) handles the protocol. The server reserves stdout for JSON-RPC. Check `isError` before reading `structuredContent`. The text output repeats the result. Unknown tools and invalid cursors produce protocol errors. Invalid arguments produce [tool errors](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling).

@@ -22,7 +22,7 @@ Use `brief` to inspect the result. Use `gate release` for a CI exit code and ret
 
 Set `SKETCHY_RELEASE` to the absolute path of the trusted **request** file when starting `sketchy mcp` or `sketchy serve`. The server reads one regular file up to 16 MiB, runs the audit once and retains the brief. Restart for a different draft. The client never supplies a path. Protect local access and treat any text in reasons as untrusted.
 
-Call `release_brief` with `{}` and save `receipt_digest`. The first page shows up to five reasons. Counts summarize findings. A single finding may cover many rows.
+For a review-only session, [set `SKETCHY_TOOLS=release_brief`](api.md#give-an-agent-one-job). Call `release_brief` with `{}` and save `receipt_digest`. The first page shows up to five reasons. Counts summarize findings. A single finding may cover many rows.
 
 - To continue, send the original digest and set `offset` to the previous `next_offset`. A positive offset requires the digest. A mismatch means the snapshot changed. Start a fresh review.
 - To focus on one table, send the digest and its exact manifest alias in `output`. Aliases in this view allow up to 128 UTF-8 bytes without controls or surrounding whitespace. A passing table can belong to a rejected release. Omit `output` and reset the offset to find the blocker.

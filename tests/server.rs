@@ -371,6 +371,7 @@ async fn agent_sees_only_the_configured_release_snapshot() {
         let mut proc = Command::new(env!("CARGO_BIN_EXE_sketchy"))
             .arg("mcp")
             .env("SKETCHY_RELEASE", &file)
+            .env("SKETCHY_TOOLS", "release_brief")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -378,6 +379,29 @@ async fn agent_sees_only_the_configured_release_snapshot() {
             .unwrap();
         let mut tx = proc.stdin.take().unwrap();
         let mut rx = BufReader::new(proc.stdout.take().unwrap()).lines();
+        for (method, extra) in [
+            ("tools/list", json!({})),
+            ("tools/call", json!({"name":"profile","arguments":sample()})),
+        ] {
+            let mut params = json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{},
+                "io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"}}});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let req = json!({"id":10,"jsonrpc":"2.0","method":method,"params":params});
+            tx.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            let line = rx.next_line().await.unwrap().unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            if method == "tools/list" {
+                let tools = reply["result"]["tools"].as_array().unwrap();
+                assert_eq!(tools.len(), 1);
+                assert_eq!(tools[0]["name"], "release_brief");
+            } else {
+                assert_eq!(reply["error"]["message"], "unknown tool");
+            }
+        }
         for (i, args) in [
             json!({}),
             json!({"path":"another.json"}),
@@ -469,5 +493,26 @@ async fn ambiguous_wire_evidence_cannot_produce_a_pass() {
         assert!(!result.status.success());
         assert!(String::from_utf8_lossy(&result.stderr).contains("duplicate JSON key"));
         assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn server_rejects_invalid_or_unavailable_tool_selection() {
+    for list in [
+        "",
+        "profile,",
+        "profile, profile",
+        "unknown",
+        "release_brief",
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sketchy"))
+            .arg("mcp")
+            .env_remove("SKETCHY_RELEASE")
+            .env("SKETCHY_TOOLS", list)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{list}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("SKETCHY_TOOLS"));
+        assert!(out.stdout.is_empty());
     }
 }
