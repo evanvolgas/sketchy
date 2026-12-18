@@ -393,3 +393,34 @@ fn isolated_unmarked_changes_are_hints_only() {
     spike(&mut boundary, 104, 4);
     assert!(learn(boundary).get("review_hint").is_none());
 }
+
+#[test]
+fn feedback_distinguishes_a_new_signal_from_a_fresh_incident() {
+    let mut req = steady();
+    req["signals"] = json!(["volume", "nulls"]);
+    let fit = learn(req);
+    let windows = (140..146).map(|tick| {
+        let missing = if tick==142 {250} else {0};
+        let second=if tick==140 {2000} else {300};
+        json!({"series":"orders","layout":fit["policy"]["layout"],"tick":tick,"complete":tick!=144,
+            "bins":[700-missing,second],"nulls":missing,"invalid":0})
+    }).collect::<Vec<_>>();
+    let labels = json!([{"first":140,"last":140,"signal":"volume"},
+        {"first":142,"last":142,"signal":"nulls"},{"first":144,"last":144,"signal":"nulls"}]);
+    let result = invoke(
+        "shadow",
+        json!({"policy":fit["policy"],"reference":fit["reference"],"windows":windows,
+        "feedback":{"incidents":labels}}),
+    )
+    .unwrap();
+    let review = &result["review"];
+    assert_eq!(review["matched"], 1);
+    assert_eq!(review["missed"], 2);
+    assert_eq!(review["outcomes"][0]["detected_at"], 140);
+    let missed = &review["outcomes"][1];
+    assert_eq!(missed["first_breach"], 142);
+    assert_eq!(missed["first_rule_opening"], 142);
+    assert!(missed["first_series_opening"].is_null());
+    assert!(missed["detected_at"].is_null());
+    assert_eq!(review["outcomes"][2]["supported_ticks"], 0);
+}

@@ -51,6 +51,7 @@ struct Scenario {
 pub(super) struct State {
     pub(super) streaks: Vec<Streak>,
     rolling: Rolling,
+    rule_openings: u8,
     active: bool,
 }
 
@@ -146,6 +147,7 @@ impl Feedback {
                 }),
             ),
             missed: labels.len(),
+            outcomes: labels.iter().map(Outcome::new).collect(),
             ..Score::default()
         };
         let mut budget = Rolling {
@@ -154,19 +156,19 @@ impl Feedback {
         };
         for d in decisions {
             let idx = labels.partition_point(|l| l.last < d.tick);
-            let label = labels.get(idx).filter(|l| l.first <= d.tick);
-            let attributable = label.and_then(|l| l.signal).is_none_or(|signal| {
-                d.signals
-                    .iter()
-                    .any(|s| s.signal == signal && s.transition.as_deref() == Some("opened"))
-            });
+            let event = labels.get(idx).filter(|l| l.first <= d.tick).map(|_| idx);
             score.review_ticks += usize::from(d.status == "review");
             score.record(
                 d.tick,
                 d.incident,
                 d.transition.as_deref() == Some("opened"),
-                label,
-                attributable,
+                event,
+                d.signals.iter().map(|s| Fact {
+                    signal: s.signal,
+                    supported: s.value.is_some(),
+                    breached: s.breached,
+                    opened: s.transition.as_deref() == Some("opened"),
+                }),
                 &mut budget,
             );
         }
@@ -189,6 +191,7 @@ impl State {
                 opened |= 1 << i;
             }
         }
+        self.rule_openings = opened;
         if before { 0 } else { opened }
     }
 }
@@ -233,6 +236,63 @@ impl Coverage {
     }
 }
 
+struct Fact {
+    signal: Signal,
+    supported: bool,
+    breached: bool,
+    opened: bool,
+}
+
+// A rule firing during an ongoing incident is useful evidence. Only an
+// attributable new series opening earns credit against the miss budget.
+#[derive(Serialize)]
+pub(super) struct Outcome {
+    #[serde(flatten)]
+    pub label: Interval,
+    supported_ticks: usize,
+    first_breach: Option<u64>,
+    first_rule_opening: Option<u64>,
+    first_series_opening: Option<u64>,
+    pub detected_at: Option<u64>,
+}
+
+impl Outcome {
+    fn new(label: &Interval) -> Self {
+        Self {
+            label: *label,
+            supported_ticks: 0,
+            first_breach: None,
+            first_rule_opening: None,
+            first_series_opening: None,
+            detected_at: None,
+        }
+    }
+
+    fn observe(&mut self, tick: u64, opening: bool, facts: impl Iterator<Item = Fact>) -> bool {
+        let mut supported = false;
+        let mut attributable = false;
+        for fact in facts.filter(|f| self.label.signal.is_none_or(|s| f.signal == s)) {
+            supported |= fact.supported;
+            if fact.breached {
+                self.first_breach.get_or_insert(tick);
+            }
+            if fact.opened {
+                self.first_rule_opening.get_or_insert(tick);
+                attributable = true;
+            }
+        }
+        self.supported_ticks += usize::from(supported);
+        if opening {
+            self.first_series_opening.get_or_insert(tick);
+            if attributable && self.detected_at.is_none() {
+                self.detected_at = Some(tick);
+                return true;
+            }
+        }
+        false
+    }
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Score {
     ticks: usize,
@@ -251,8 +311,8 @@ pub(super) struct Score {
     reference_penalty: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     synthetic: Vec<Scenario>,
-    #[serde(skip)]
-    matched_at: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<Outcome>,
     pub blockers: Vec<&'static str>,
 }
 
@@ -262,27 +322,23 @@ impl Score {
         tick: u64,
         active: bool,
         opened: bool,
-        label: Option<&Interval>,
-        attributable: bool,
+        event: Option<usize>,
+        facts: impl Iterator<Item = Fact>,
         budget: &mut Rolling,
     ) {
-        if label.is_none() {
+        if event.is_none() {
             self.background_ticks += 1;
             self.background_active_ticks += usize::from(active);
         }
-        if opened {
-            if let Some(l) = label
-                && attributable
-                && self.matched_at != Some(l.first)
-            {
-                self.matched += 1;
-                self.missed -= 1;
-                self.delay_ticks += tick - l.first;
-                self.matched_at = Some(l.first);
-            } else {
-                self.unmatched_opens += 1;
-                budget.unmatched.push_back(tick);
-            }
+        if let Some(i) = event
+            && self.outcomes[i].observe(tick, opened, facts)
+        {
+            self.matched += 1;
+            self.missed -= 1;
+            self.delay_ticks += tick - self.outcomes[i].label.first;
+        } else if opened {
+            self.unmatched_opens += 1;
+            budget.unmatched.push_back(tick);
         }
         while budget
             .unmatched
@@ -558,6 +614,7 @@ impl<'a> Block<'a> {
             ticks: self.rows.len(),
             coverage: self.coverage.clone(),
             missed: self.labels.len(),
+            outcomes: self.labels.iter().map(Outcome::new).collect(),
             synthetic: self.scenarios.clone(),
             ..Score::default()
         };
@@ -616,20 +673,17 @@ impl<'a> Block<'a> {
                 }
             }
             score.review_ticks += usize::from(state.streaks.iter().any(Streak::breached));
-            let label = row.incident.map(|idx| &self.labels[idx]);
-            let attributable = label.and_then(|l| l.signal).is_none_or(|signal| {
-                policy
-                    .rules
-                    .iter()
-                    .enumerate()
-                    .any(|(j, r)| r.signal == signal && opened & (1 << j) != 0)
-            });
             score.record(
                 tick,
                 state.active,
                 opened != 0,
-                label,
-                attributable,
+                row.incident,
+                policy.rules.iter().enumerate().map(|(j, r)| Fact {
+                    signal: r.signal,
+                    supported: row.actual[j].is_some(),
+                    breached: state.streaks[j].breached(),
+                    opened: state.rule_openings & (1 << j) != 0,
+                }),
                 &mut state.rolling,
             );
         }

@@ -51,7 +51,7 @@ jq '.feedback = {incidents: [{first: 140, last: 140, signal: "nulls"}]}' "$work/
   "$sk" call shadow | jq .review
 ```
 
-Expect one match. The review covers just this batch. `full_budget_span` requires a continuous run long enough to test the budget with every signal supported. Here one day cannot test a 30-day budget. Check `unsupported_ticks` and `blockers` even when the cost is zero. Feedback leaves decisions unchanged. To revise the policy, run `learn` again with reviewed history and test on fresh data. Keep the previous model until you approve a replacement.
+Expect one match. The review covers just this batch. `full_budget_span` requires a continuous run long enough to test the budget with every signal supported. Here one day cannot test a 30-day budget. Check `unsupported_ticks` and `blockers` even when the cost is zero. Check `outcomes` for each labeled failure. A signal can cross its limit (`first_breach`) and open its own rule (`first_rule_opening`) during an ongoing incident. It earns credit at `detected_at` only if it opens a fresh series incident. A null timestamp means the event was missed. `supported_ticks` shows whether the target signal could be measured. Feedback leaves decisions unchanged. To revise the policy, run `learn` again with reviewed history and test on fresh data. Keep the previous model until you approve a replacement.
 
 ## Keep the checkpoint between jobs
 
