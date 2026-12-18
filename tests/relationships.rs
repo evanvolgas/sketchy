@@ -105,3 +105,13 @@ fn paired_missingness_requires_both_present_and_missing_examples() {
         assert!(invoke("relationships", json!({"history":history,"current":[bad]})).is_err());
     }
 }
+
+#[test]
+fn incidental_order_due_to_different_units_is_not_a_rule() {
+    let history = (0..128)
+        .map(|i| json!({"small":i%64,"large":60+i%64}))
+        .collect();
+    let report = discover(history, vec![json!({"small":63,"large":60})]);
+    assert_eq!(report["validated"], 0);
+    assert_eq!(report["status"], "inconclusive");
+}

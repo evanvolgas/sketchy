@@ -148,9 +148,19 @@ fn arithmetic<'a>(s: &mut Search<'a>, numbers: &[(&'a str, Numbers)]) {
                 "less_or_equal",
                 &[a, b],
                 |part| {
+                    // Break the pairing. At least one in ten combinations
+                    // must violate the order, or it mostly reflects scale.
                     let pairs = part.filter_map(|i| Some((x[i]?, y[i]?)));
-                    pairs.clone().map(|(v, _)| v).max() > pairs.clone().map(|(_, v)| v).min()
-                        && pairs.into_iter().any(|(v, w)| v < w)
+                    let mut right = pairs.clone().map(|(_, v)| v).collect::<Vec<_>>();
+                    right.sort_unstable();
+                    let mut strict = false;
+                    let inversions = pairs
+                        .map(|(v, w)| {
+                            strict |= v < w;
+                            right.partition_point(|&other| other < v)
+                        })
+                        .sum::<usize>();
+                    strict && 10 * inversions >= right.len() * right.len()
                 },
                 |i| Some(x[i]? <= y[i]?),
             );
