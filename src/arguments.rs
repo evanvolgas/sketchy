@@ -1,4 +1,4 @@
-//! Reject duplicate keys before a CLI or HTTP caller can lose a failed check
+//! Reject duplicate keys before a caller can lose a failed check
 //! to a second value under the same name.
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};

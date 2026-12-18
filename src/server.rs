@@ -245,12 +245,48 @@ impl ServerHandler for Service {
     }
 }
 
+// The SDK turns tool arguments into a map before dispatch. Check the wire
+// representation first so a repeated key cannot overwrite failed evidence.
+async fn check_frames(
+    input: impl tokio::io::AsyncRead + Unpin,
+    mut relay: impl tokio::io::AsyncWrite + Unpin,
+) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let mut reader = BufReader::new(input);
+    let mut line = Vec::new();
+    loop {
+        let n = (&mut reader)
+            .take(MAX_INPUT as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .await?;
+        if n == 0 {
+            relay.shutdown().await?;
+            return Ok(());
+        }
+        ensure!(n <= MAX_INPUT, "MCP input exceeds 2 MiB");
+        ensure!(line.ends_with(b"\n"), "incomplete MCP message");
+        let json = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line);
+        if !json.iter().all(u8::is_ascii_whitespace) {
+            serde_json::from_slice::<crate::arguments::Arguments>(json)
+                .context("invalid MCP JSON")?;
+            relay.write_all(&line).await?;
+        }
+        line.clear();
+        line.shrink_to(64 * 1024);
+    }
+}
+
 /// Serve one MCP client over newline-delimited JSON-RPC. Keep stdout protocol-only.
 pub async fn mcp() -> Result<()> {
     let (input, output) = stdio_pipes();
+    let (checked, relay) = tokio::io::simplex(64 * 1024);
     let transport =
-        AsyncRwTransport::<RoleServer, _, _>::new(input, output).with_max_line_length(MAX_INPUT);
-    Service::new()?.serve(transport).await?.waiting().await?;
+        AsyncRwTransport::<RoleServer, _, _>::new(checked, output).with_max_line_length(MAX_INPUT);
+    let service = Service::new()?;
+    tokio::try_join!(check_frames(input, relay), async {
+        service.serve(transport).await?.waiting().await?;
+        Ok(())
+    })?;
     Ok(())
 }
 

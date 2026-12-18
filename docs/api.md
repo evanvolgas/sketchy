@@ -31,6 +31,8 @@ Use `tools/list` to discover input schemas. Try asking your agent to run `shape_
 
 The [Rust SDK](https://github.com/modelcontextprotocol/rust-sdk) handles the protocol. The server reserves stdout for JSON-RPC. Check `isError` before reading `structuredContent`. The text output repeats the result. Unknown tools and invalid cursors produce protocol errors. Invalid arguments produce [tool errors](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling).
 
+Use one newline-terminated JSON object per request. Malformed JSON, duplicate keys anywhere in a message and lines over 2 MiB close the MCP session. Treat a missing response as an incomplete check.
+
 ## HTTP
 
 Run `target/release/sketchy serve 7070`. The API binds only to `127.0.0.1` and prints its address on stderr. Use port 0 for an automatically assigned port. In a second terminal, try these requests with curl and jq.

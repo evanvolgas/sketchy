@@ -407,3 +407,67 @@ async fn agent_sees_only_the_configured_release_snapshot() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn ambiguous_wire_evidence_cannot_produce_a_pass() {
+    let release: Value =
+        serde_json::from_str(include_str!("../examples/wap/release.json")).unwrap();
+    let ambiguous = |wire: String| {
+        wire.replace(
+            r#""orphan_payment_keys":3"#,
+            r#""orphan_payment_keys":3,"orphan_payment_\u006beys":0"#,
+        )
+    };
+    let body = ambiguous(release.to_string());
+    assert_ne!(body, release.to_string());
+    let (status, _) = request("/v1/audit_release", Some(body), "localhost", None).await;
+    assert!(status.is_client_error());
+
+    for inline in [false, true] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sketchy"))
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut tx = child.stdin.take().unwrap();
+        let mut request = json!({"jsonrpc":"2.0","method":"tools/call","id":2,
+            "params":{"name":"audit_release","arguments":release}});
+        if inline {
+            request["params"]["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{},
+                "io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"}
+            });
+        } else {
+            let init = json!({"jsonrpc":"2.0","method":"initialize","id":1,
+                "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                "clientInfo":{"name":"test","version":"1"}}});
+            tx.write_all(format!("{init}\n").as_bytes()).await.unwrap();
+            let mut rx = BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            timeout(Duration::from_secs(10), rx.read_line(&mut line))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(line.contains("serverInfo"));
+            child.stdout = Some(rx.into_inner());
+            tx.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+                .await
+                .unwrap();
+        }
+        let wire = ambiguous(request.to_string());
+        tx.write_all(format!("\u{feff}{wire}\n").as_bytes())
+            .await
+            .unwrap();
+        let result = timeout(Duration::from_secs(10), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("duplicate JSON key"));
+        assert!(result.stdout.is_empty());
+    }
+}

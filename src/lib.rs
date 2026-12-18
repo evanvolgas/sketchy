@@ -6,8 +6,8 @@ use std::io::Read;
 
 pub mod alerts;
 pub mod arguments;
-pub mod brief;
 pub mod attention;
+pub mod brief;
 pub mod calibration;
 pub mod dbt;
 pub mod demo;
