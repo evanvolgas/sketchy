@@ -96,6 +96,7 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `describe` | `column`, inline `csv` | Numeric reference quantiles, invalid and null counts, suggested fixed layout and histogram. Nearest ranks use finite observations only. This operation sorts the sample in memory. |
 | `profile` | `policy`, `tick`, inline `csv` with header | One window. Submit only a complete file. Empty fields count as null. |
 | `sql_plan` | `policy`, `tick`, `plan` | A `sql` string for one aggregate query. Review its scope and run it with a separate read-only job. |
+| `sql_references` | `child`, `parent`, `keys`, `tick`, expected row counts, optionally `plan_id`, `row`, `complete` | [Count orphan keys and affected rows](release.md#where-did-the-orphan-count-come-from). Repeated child keys are allowed. |
 | `sql_reconcile` | `candidate`, `reference`, `keys`, `fields`, `tick`, `expected_rows`, optionally `plan_id`, `row`, `complete` | [Generate SQL or decode counts](release.md#reconcile-by-key) for keyed disagreements without returning raw records. |
 | `sql_batch` | `policies`, `tick`, `plan`, optionally `row`, `complete` and original `plan_id` | One SQL statement with a plan ID, or a `windows` array if given the returned row. First count is the shared total, followed by nulls, invalids and bins for each policy in order. |
 | `decode` | `policy`, `tick`, `plan`, `row`, `complete` | A window. Pass counts in query order including the independent total. Assert completeness only after confirming finality. |

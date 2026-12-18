@@ -22,10 +22,10 @@ struct Column {
     kind: Kind,
 }
 
-impl Column {
-    fn expression(&self, dialect: Dialect) -> String {
-        let x = dialect.quote(&self.column);
-        match self.kind {
+impl Kind {
+    fn expression(&self, dialect: Dialect, column: &str) -> String {
+        let x = dialect.quote(column);
+        match self {
             Kind::Integer => x,
             Kind::Text => dialect.bytes(&x),
         }
@@ -65,26 +65,34 @@ const COLUMNS: [&str; 12] = [
     "different_keys",
 ];
 
+mod references;
+pub use references::References;
+
+fn tables(candidate: &Plan, reference: &Plan, tick: u64) -> Result<(String, String)> {
+    let d = candidate.dialect;
+    ensure!(d == reference.dialect, "different SQL dialects");
+    let draft = candidate.table(tick)?;
+    let source = reference.table(tick)?;
+    // Reject an ambiguous short name as well as an exact self-comparison.
+    // Two different Iceberg snapshots can share a table. Aliases and
+    // views still need independent review at the source.
+    let same_name = candidate
+        .relation
+        .rsplit('.')
+        .zip(reference.relation.rsplit('.'))
+        .all(|(a, b)| a.eq_ignore_ascii_case(b));
+    let snapshot = |p: &Plan| p.snapshot_id.as_ref().and_then(|s| s.parse::<u64>().ok());
+    ensure!(
+        !same_name || snapshot(candidate) != snapshot(reference),
+        "use distinct, unambiguous relations or different Iceberg snapshots"
+    );
+    Ok((draft, source))
+}
+
 impl Reconcile {
     fn statement(&self) -> Result<String> {
         let d = self.candidate.dialect;
-        ensure!(d == self.reference.dialect, "different SQL dialects");
-        let draft = self.candidate.table(self.tick)?;
-        let source = self.reference.table(self.tick)?;
-        // Reject an ambiguous short name as well as an exact self-comparison.
-        // Two different Iceberg snapshots can share a table. Aliases and
-        // views still need independent review at the source.
-        let same_name = self
-            .candidate
-            .relation
-            .rsplit('.')
-            .zip(self.reference.relation.rsplit('.'))
-            .all(|(a, b)| a.eq_ignore_ascii_case(b));
-        let snapshot = |p: &Plan| p.snapshot_id.as_ref().and_then(|s| s.parse::<u64>().ok());
-        ensure!(
-            !same_name || snapshot(&self.candidate) != snapshot(&self.reference),
-            "use distinct, unambiguous relations or different Iceberg snapshots"
-        );
+        let (draft, source) = tables(&self.candidate, &self.reference, self.tick)?;
         ensure!(
             (1..=4).contains(&self.keys.len()) && (1..=16).contains(&self.fields.len()),
             "expected 1..4 keys and 1..16 comparison fields"
@@ -107,12 +115,12 @@ impl Reconcile {
             .keys
             .iter()
             .zip(&keys)
-            .map(|(k, alias)| format!("{} AS {alias}", k.expression(d)))
+            .map(|(k, alias)| format!("{} AS {alias}", k.kind.expression(d, &k.column)))
             .chain(
                 self.fields
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| format!("{} AS v{i}", c.expression(d))),
+                    .map(|(i, c)| format!("{} AS v{i}", c.kind.expression(d, &c.column))),
             )
             .collect::<Vec<_>>()
             .join(", ");

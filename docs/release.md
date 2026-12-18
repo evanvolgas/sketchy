@@ -2,7 +2,7 @@
 
 A payment file passes its own checks. Orders pass too. The job reports three payment keys with no matching order. The release must stay private.
 
-Run these blocks in one shell from the repository root with Rust and `jq`. They use the [two-table fixture](../examples/wap/release.json). No database is required.
+Run these blocks in one shell from the repository root with Rust and `jq`. They use the [two-table fixture](../examples/wap/release.json). No database server is required. The [foreign key example](#where-did-the-orphan-count-come-from) also uses the sqlite3 command.
 
 ## What blocks this draft?
 
@@ -75,6 +75,34 @@ This investigation needs the original request. It traces a local unit check on o
 Supply direct parents for each output and reference. Use `[]` for a known source and `null` when its origin is unknown. The graph is a declaration. Even `no_declared_overlap` cannot prove independence. Neither a shared source nor an apparently quiet downstream table establishes cause.
 
 The demo computes a fresh digest for convenience. In production use the original protected `receipt_digest`. It covers all output findings and measurements. The `release_id` alone covers inputs and overall verdict and can stay the same when an engine update changes a warning. The separate `investigation_id` also binds the declared graph and references. None of these fingerprints authenticates the author or establishes publication.
+
+## Where did the orphan count come from?
+
+Use [`sql_references`](../examples/wap/references.json) when several payments can reference one order. This example runs the integer-only PostgreSQL query against a temporary in-memory fixture using the `sqlite3` CLI. Four payments refer to three missing orders. Two valid payments refer to the same existing order.
+
+```sh
+refs=examples/wap/references.json
+plan=$("$sk" call sql_references < "$refs")
+row=$(sqlite3 -batch -bail -separator , :memory: "
+  CREATE TABLE orders(day_id INTEGER, id INTEGER);
+  WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1000)
+  INSERT INTO orders SELECT 42,i FROM ids;
+  CREATE TABLE payments AS SELECT day_id, id AS order_id FROM orders;
+  UPDATE payments SET order_id=1 WHERE order_id=2;
+  UPDATE payments SET order_id=1001 WHERE order_id IN (997,998);
+  UPDATE payments SET order_id=order_id+3 WHERE order_id>=999 AND order_id<=1000;
+  $(echo "$plan" | jq -er .sql)")
+keys=$(jq --arg id "$(echo "$plan" | jq -er .plan_id)" --argjson row "[$row]" \
+  '. + {plan_id:$id, complete:true, row:$row}' "$refs" | "$sk" call sql_references)
+echo "$keys" | jq '{status, checks, orphan_rows:.counts.orphan_rows}'
+jq --argjson k "$keys" '
+  .limits={orphan_keys:0, null_child_rows:0} | .checks=$k.checks
+' "$release" | "$sk" brief | jq '{verdict, reasons}'
+```
+
+The rehearsal replaces the fixture’s one cross-output rule with two explicit requirements. Approve both independently in a real release. The counts cover distinct non-null orphan keys and child rows missing any key component. Never reuse prior counts. Incomplete results, a size mismatch on either side, or duplicate or null parent keys leave `checks` empty. Missing required checks hold the release.
+
+Use 1–4 key components. Both relations must expose the complete comparison scope at the same tick. If an order can predate its payment, prepare a parent snapshot containing every eligible order. Comparing only today’s new orders can reject valid payments. A key pointing to the wrong **existing** order can still pass. Verify assignments against a separate source when that matters.
 
 ## Reconcile by key
 

@@ -1,0 +1,8 @@
+{
+  "child": {"dialect":"postgres", "relation":"payments", "tick_column":"day_id"},
+  "parent": {"dialect":"postgres", "relation":"orders", "tick_column":"day_id"},
+  "keys": [{"child":"order_id", "parent":"id", "kind":"integer"}],
+  "tick": 42,
+  "expected_child_rows": 1000,
+  "expected_parent_rows": 1000
+}

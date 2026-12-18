@@ -263,6 +263,24 @@ mod live {
     }
 
     fn run(dialect: Dialect, container: Container, ty: &str, extra: &str) {
+        let mut refs: Value =
+            serde_json::from_str(include_str!("../examples/wap/references.json")).unwrap();
+        for side in ["child", "parent"] {
+            refs[side]["dialect"] = json!(dialect);
+        }
+        let stmt = invoke("sql_references", refs).unwrap();
+        let query = format!(
+            "CREATE TEMPORARY TABLE orders(day_id BIGINT,id BIGINT);
+            CREATE TEMPORARY TABLE payments(day_id BIGINT,order_id BIGINT);
+            INSERT INTO orders VALUES (42,1),(42,2),(41,3);
+            INSERT INTO payments VALUES (42,1),(42,1),(42,3),(42,3),(42,NULL);
+            {};",
+            stmt["sql"].as_str().unwrap()
+        );
+        assert_eq!(
+            counts(&container.query(&query)),
+            [5, 2, 1, 0, 0, 0, 1, 2, 0, 2]
+        );
         let p = plan(dialect);
         let num = policy(false);
         let cat = policy(true);

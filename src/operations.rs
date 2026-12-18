@@ -153,6 +153,8 @@ operations! {
         "Compare two complete, compatible profiles. Reports changes only, without judging harm.",
     "replay": Replay =>
         "Replay a chronological series against frozen seasonal references. No notifications are sent.",
+    "sql_references": crate::sql::reconcile::References =>
+        "Plan a read-only foreign key check or decode its counts. Multiple children may reference one parent. Verify both snapshots and finality independently.",
     "sql_reconcile": crate::sql::reconcile::Reconcile =>
         "Compare a draft against an independent same-tick reference by key. Generate read-only SQL or validate its aggregate counts. Never queries the database. Incomplete or invalid reference results omit the required check.",
     "sql_batch": Batch =>

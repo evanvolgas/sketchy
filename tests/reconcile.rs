@@ -144,3 +144,86 @@ fn an_implicit_namespace_cannot_disguise_self_comparison() {
             .contains("FOR VERSION AS OF 16")
     );
 }
+
+fn foreign() -> Value {
+    json!({
+        "child":{"dialect":"postgres","relation":"payments","tick_column":"period"},
+        "parent":{"dialect":"postgres","relation":"orders","tick_column":"tick"},
+        "keys":[{"child":"order_id","parent":"id","kind":"integer"}],
+        "tick":42,"expected_child_rows":6,"expected_parent_rows":3
+    })
+}
+
+#[test]
+fn foreign_key_checks_require_complete_unambiguous_inputs() {
+    let mut req = foreign();
+    let plan = invoke("sql_references", req.clone()).unwrap();
+    req["plan_id"] = plan["plan_id"].clone();
+    req["complete"] = json!(true);
+    req["row"] = json!([6, 3, 1, 0, 0, 0, 1, 3, 0, 2]);
+    let decode = |v: Value| invoke("sql_references", v).unwrap();
+    let x = decode(req.clone());
+    assert_eq!(x["checks"], json!({"orphan_keys":1,"null_child_rows":1}));
+    assert_eq!(x["counts"]["orphan_rows"], 3);
+    for row in [
+        json!([6, 3, 0, 0, 0, 0, 0, 0, 0, 5]),
+        json!([6, 3, 0, 0, 0, 0, 3, 1, 0, 5]),
+        json!([6, 3, 0, 0, 1, 1, 0, 0, 1, 5]),
+        json!([6, 3, 0, 3, 0, 0, 0, 0, 0, 6]),
+        json!([6, 3, u64::MAX, 0, 0, 0, 1, 1, 0, 6]),
+    ] {
+        let mut q = req.clone();
+        q["row"] = row;
+        assert!(invoke("sql_references", q).is_err());
+    }
+    for (ptr, v) in [
+        ("/tick", json!(41)),
+        ("/expected_parent_rows", json!(8)),
+        ("/keys/0/child", json!("period")),
+        ("/keys/0/parent", json!("a+b")),
+        ("/keys/0/parent", json!("order_id")),
+        ("/parent/relation", json!("payments")),
+    ] {
+        let mut q = req.clone();
+        *q.pointer_mut(ptr).unwrap() = v;
+        assert!(invoke("sql_references", q).is_err());
+    }
+    for row in [
+        json!([6, 3, 0, 0, 1, 2, 0, 0, 4, 2]),
+        json!([6, 3, 0, 1, 0, 0, 0, 0, 0, 6]),
+        json!([5, 3, 0, 0, 0, 0, 0, 0, 0, 5]),
+        json!([6, 2, 0, 0, 0, 0, 0, 0, 0, 6]),
+    ] {
+        let mut q = req.clone();
+        q["row"] = row;
+        assert_eq!(decode(q)["checks"], json!({}));
+    }
+    req["complete"] = json!(false);
+    assert_eq!(decode(req)["checks"], json!({}));
+}
+
+#[cfg(feature = "history")]
+#[test]
+fn foreign_key_plan_accepts_split_payments_and_separates_key_and_row_counts() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE orders(tick INTEGER,id INTEGER);
+    INSERT INTO orders VALUES(42,1),(42,2),(42,3),(41,4);
+    CREATE TABLE payments(period INTEGER,order_id INTEGER);
+    INSERT INTO payments VALUES(42,1),(42,1),(42,4),(42,4),(42,4),(42,NULL),(41,2);",
+    )
+    .unwrap();
+    let plan = invoke("sql_references", foreign()).unwrap();
+    let counts = || {
+        db.query_row(plan["sql"].as_str().unwrap(), [], |r| {
+            (0..10)
+                .map(|i| r.get::<_, i64>(i))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+    };
+    assert_eq!(counts(), [6, 3, 1, 0, 0, 0, 1, 3, 0, 2]);
+    db.execute_batch("INSERT INTO orders VALUES(42,1),(42,NULL);")
+        .unwrap();
+    assert_eq!(counts(), [6, 5, 1, 1, 1, 2, 1, 3, 2, 0]);
+}
