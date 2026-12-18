@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt::Write;
 
+pub mod reconcile;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Dialect {
@@ -85,16 +87,19 @@ impl Dialect {
         predicates
     }
 
-    fn categories(self, column: &str, levels: &[String]) -> Vec<String> {
-        // Compare UTF-8 bytes even if the source collation ignores case or
-        // trailing spaces. Hex encoding keeps values out of SQL syntax.
-        let x = match self {
+    // Preserve case and trailing spaces under non-binary collations.
+    fn bytes(self, column: &str) -> String {
+        match self {
             Self::Postgres => format!("convert_to({column}, 'UTF8')"),
             Self::MySql => format!("CAST(CONVERT({column} USING utf8mb4) AS BINARY)"),
             Self::BigQuery => format!("CAST({column} AS BYTES)"),
             Self::Snowflake => format!("TO_BINARY({column}, 'UTF-8')"),
             Self::Iceberg => format!("to_utf8({column})"),
-        };
+        }
+    }
+
+    fn categories(self, column: &str, levels: &[String]) -> Vec<String> {
+        let x = self.bytes(column);
         let literals: Vec<_> = levels
             .iter()
             .map(|level| {
@@ -119,15 +124,19 @@ impl Dialect {
 
 impl Plan {
     fn source(&self, layout: &Layout, tick: u64) -> Result<String> {
-        ensure!(tick <= i64::MAX as u64, "tick exceeds SQL BIGINT");
         check_name(&layout.column, false)?;
-        check_name(&self.tick_column, false)?;
         // Keep statement size bounded even when clients submit large dictionaries.
         ensure!(
             layout.levels.iter().all(|s| s.len() <= 1024)
                 && layout.levels.iter().map(String::len).sum::<usize>() <= 65536,
             "SQL level dictionary exceeds 1024 bytes per level or 64 KiB in total"
         );
+        self.table(tick)
+    }
+
+    fn table(&self, tick: u64) -> Result<String> {
+        ensure!(tick <= i64::MAX as u64, "tick exceeds SQL BIGINT");
+        check_name(&self.tick_column, false)?;
         let parts: Vec<_> = self.relation.splitn(4, '.').collect();
         let max = match self.dialect {
             Dialect::Postgres | Dialect::MySql => 2,
