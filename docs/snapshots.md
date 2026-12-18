@@ -99,6 +99,33 @@ A confirmed violation wins over missing evidence. Check both `violations` and `h
 - Protect the expected contract, collection jobs and receipts independently. A checksum cannot authenticate its source. A fabricated or shared faulty input can still pass. A field left out of all three exports is invisible.
 - This compares observed state only. It cannot establish continuous replication, intermediate transaction atomicity or recovery time. Run a real restore, check its boundary independently and sample multiple points in time.
 
+## Try a price shift that no histogram can catch
+
+Continue in the same shell with SQLite 3 and its JSON functions. In the bundled [retail sample](../OnlineRetail.csv), 999 lines have just 944 distinct invoice and stock-code pairs. Using those pairs as keys would make 42 groups ambiguous. Here we assign synthetic line IDs **before** changing any prices. In a pipeline, preserve the source's durable line ID across systems. Independently numbering rows after an export can produce false differences or hide real ones.
+
+```sh
+sqlite3 -bail :memory: <<'SQL' > "$work/lines.jsonl"
+CREATE TABLE lines(invoice TEXT, stock TEXT, description TEXT, quantity TEXT,
+  ordered TEXT, UnitPrice TEXT, customer TEXT, country TEXT);
+.import --csv --skip 1 OnlineRetail.csv lines
+SELECT json_object('id','original','lineage','shop','position','close',
+  'dataset','lines','keys',json_array('line_id'),'fields',json_array('price'),
+  'rows',count(*),'complete',json('true')) FROM lines;
+SELECT json_array(printf('%04d',rowid),UnitPrice) FROM lines ORDER BY rowid;
+SQL
+
+# Move each price back one line, wrapping the first price to the end.
+jq -cs '
+  (.[0] + {id:"shifted"}), (.[1:] as $rows |
+    range(0; $rows|length) as $i |
+    [$rows[$i][0],$rows[($i+1) % ($rows|length)][1]])
+' "$work/lines.jsonl" > "$work/shifted.jsonl"
+"$sk" snapshot diff "$work/lines.jsonl" "$work/shifted.jsonl" |
+  jq '{missing_keys,extra_keys,changed_rows,changed_fields}'
+```
+
+Every key remains present and the price histogram is identical. Expect **740 changed rows**. Adjacent equal prices explain why some assignments stay correct. This small example loads the file into jq. Sketchy itself streams both ordered files.
+
 ## Wire format for collectors
 
 The first line requires all eight fields shown above, including `complete: true` and `rows` equal to the actual number of arrays. Provide 1–32 key names and 1–256 field names, unique across both lists. Labels must be 1–256 UTF-8 bytes with no control characters or surrounding whitespace. The row limit is 9,007,199,254,740,991. Each line including its terminator must fit in 1 MiB. A final newline is optional. Hashing makes one pass over sorted rows. Sorting and taking a consistent export are the caller’s responsibility.

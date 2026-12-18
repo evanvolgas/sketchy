@@ -24,6 +24,12 @@ We took July 29 through August 4, 2011 from the full workbook of Daqing Chen’s
 
 Swapping one line between two active dates preserved even those counts. [Checking each line’s assigned date](release.md#reconcile-by-key) against its original date caught both mistakes. We used synthetic line IDs for the exercise. In production you need stable source keys. If the reference copies the same date error, both drafts can still pass.
 
+## Can the replica and the backup both be wrong?
+
+Yes. They can faithfully preserve a mistake in the source. [Compare the three exports](snapshots.md) at the same transaction boundary. If you have an independent ledger, include its expected content digest too. A matching replication position alone cannot tell you which values survived.
+
+[Try the 999-line retail example](snapshots.md#try-a-price-shift-that-no-histogram-can-catch). It moves every price one line, leaving every percentile unchanged. Comparing by stable line ID finds 740 wrong prices.
+
 ## Does Sketchy assume a normal distribution?
 
 No. For numeric values, it counts how many fall below each configured boundary and reports the largest difference in shares. For categories, it compares the shares across groups. Nulls and invalid values are counted separately. Select boundaries using a trusted reference, then keep them fixed across both windows.
