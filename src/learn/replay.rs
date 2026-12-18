@@ -512,24 +512,36 @@ impl<'a> Block<'a> {
                         let shift = (phase + usize::from(held_out)) % 2;
                         let i = indices[(2 * k + shift) * indices.len() / (2 * n)];
                         variant += 1;
-                        let Some(fault) = windows[i..i + duration]
-                            .iter()
-                            .map(|w| perturb_counts(w, signal, change, variant))
-                            .collect::<Option<Vec<_>>>()
-                        else {
-                            scenario.skipped += 1;
-                            continue;
-                        };
-                        rows[i].trials.push(Trial {
-                            rule: rule_index,
-                            group: scenarios.len(),
-                            changed: fault
+                        // Alternating signs across starts can accidentally
+                        // select only easy directions in oscillating data.
+                        // Pair at the same tick, keeping the duration fixed.
+                        let paired = matches!(signal, Signal::Shape | Signal::Volume);
+                        let mut previous = None;
+                        for direction in variant..=variant + usize::from(paired) {
+                            let Some(fault) = windows[i..i + duration]
                                 .iter()
-                                .enumerate()
-                                .map(|(k, c)| measure(windows[i + k].tick, c))
-                                .collect::<Result<_>>()?,
-                        });
-                        scenario.tested += 1;
+                                .map(|w| perturb_counts(w, signal, change, direction))
+                                .collect::<Option<Vec<_>>>()
+                            else {
+                                scenario.skipped += 1;
+                                continue;
+                            };
+                            // A category dictionary may have just one feasible target.
+                            if previous.as_ref() == Some(&fault) {
+                                continue;
+                            }
+                            rows[i].trials.push(Trial {
+                                rule: rule_index,
+                                group: scenarios.len(),
+                                changed: fault
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(k, c)| measure(windows[i + k].tick, c))
+                                    .collect::<Result<_>>()?,
+                            });
+                            previous = Some(fault);
+                            scenario.tested += 1;
+                        }
                     }
                     scenario.tested_phases += usize::from(scenario.tested > before);
                 }

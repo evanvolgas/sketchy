@@ -235,6 +235,12 @@ fn quiet_requires_evidence_and_every_seasonal_phase() {
     assert_eq!(fit["holdout"]["longest_supported_run"], 6);
     assert_eq!(fit["holdout"]["full_budget_span"], false);
     assert!(
+        fit["evidence_limits"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("no_full_supported_budget_span"))
+    );
+    assert!(
         fit["blockers"]
             .as_array()
             .unwrap()
@@ -521,4 +527,41 @@ fn compare_only_ticks_both_policies_could_score() {
             .unwrap()
             .contains(&json!("incomplete_clean_cycle"))
     );
+}
+
+#[test]
+fn paired_faults_expose_misses_hidden_by_alternating_directions() {
+    for (signal, layout) in [
+        ("shape", json!({"column":"v","cuts":[1]})),
+        ("shape", json!({"column":"v","levels":["ok"]})),
+        ("volume", json!({"column":"v","cuts":[1]})),
+    ] {
+        for flip in [false, true] {
+            let history = (0..140)
+                .map(|i| {
+                    let high = (i % 2 == 0) ^ flip;
+                    let bins = if i < 70 {
+                        [500, 500]
+                    } else if signal == "volume" {
+                        if high { [700, 700] } else { [300, 300] }
+                    } else if high {
+                        [660, 340]
+                    } else {
+                        [340, 660]
+                    };
+                    json!({"bins":bins,"nulls":0,"invalid":0})
+                })
+                .collect::<Vec<_>>();
+            let fit =
+                learn(json!({"series":"x","signals":[signal],"layout":layout,"history":history}));
+            assert_eq!(fit["status"], "abstain");
+            let severe = fit["tuning"]["synthetic"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap();
+            assert_eq!(severe["tested"], 70);
+            assert!(severe["missed"].as_u64().unwrap() >= 35);
+        }
+    }
 }

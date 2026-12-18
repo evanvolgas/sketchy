@@ -297,6 +297,8 @@ impl Learn {
         }
         if ((windows.len() - end) as u64) < self.budget_ticks {
             limits.push("shorter_than_one_budget_span");
+        } else if !result.coverage.full_budget_span {
+            limits.push("no_full_supported_budget_span");
         }
         if bounds
             .iter()
