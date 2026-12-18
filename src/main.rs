@@ -26,6 +26,8 @@ sketchy journal read DB < query.json
 sketchy pg-policy JOB.json [POLICY.json]
 sketchy pg-audit JOB.json [POLICY.json TARGET_DIR EXIT_CODE]
 sketchy dbt-check POLICY.json TARGET_DIR EXIT_CODE
+sketchy snapshot < ordered.jsonl
+sketchy gate snapshots < receipts.json
 sketchy gate [release] < audit.json
 sketchy gate recheck PUBLISHER.json < audit.json
 sketchy gate verify PUBLISHER.json < release.json
@@ -38,6 +40,9 @@ fn help(command: Option<&str>) {
     let detail = match command {
         Some("embedding-fit") | Some("embedding-profile") => {
             "Use one numeric array per line. Supply the same options as embedding_fit or embedding_profile without vectors. Use trusted reference rows for fitting. Protect summaries, especially for small groups."
+        }
+        Some("snapshot") => {
+            "Read one JSON Lines header with id, lineage, position, dataset, keys, fields, rows and complete. Then supply arrays of strings or nulls with non-null keys first, strictly ordered by UTF-8 key tuple. Use gate snapshots to compare receipts."
         }
         Some("learn-csv") => {
             "Use a numeric CSV sorted by consecutive integer ticks. Supply at least 48 complete windows. Shadow only. Check status and blockers before using a result."
@@ -79,6 +84,15 @@ fn decision(value: Value) -> Result<()> {
         .filter_map(|v| v.as_str())
         .next();
     let action = match verdict {
+        "pass" if value.get("check_id").is_some() => {
+            "supplied snapshots agree. Verify source coverage and transaction position"
+        }
+        "hold" if value.get("check_id").is_some() => {
+            "obtain comparable receipts before relying on the copies"
+        }
+        "reject" if value.get("check_id").is_some() => {
+            "investigate the divergent snapshot before relying on the copies"
+        }
         "pass" if value.get("review_id").is_some() => {
             "dbt evidence complete. Verify the sealed rows"
         }
@@ -308,6 +322,8 @@ async fn main() -> Result<()> {
             let release = serde_json::from_value(read_json(io::stdin().lock())?)?;
             print_json(sketchy::brief::Brief::new(&release)?.read(query)?)
         }
+        ["snapshot"] => print_json(sketchy::snapshots::collect(io::stdin().lock())?),
+        ["gate", "snapshots"] => decision(invoke("check_snapshots")?),
         ["gate"] => decision(invoke("audit")?),
         ["gate", "release"] => decision(invoke("audit_release")?),
         ["gate", "recheck", path] => {

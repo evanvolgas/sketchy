@@ -1,0 +1,101 @@
+# Did the replica and backup preserve the transfer?
+
+Alice sends Bob 10 cents. The source now says 90 and 110. The replica and a restored copy both claim to have applied the transfer. They still show 100 and 100. All three balances sum to 200 and both copies agree with each other.
+
+Compare **each copy to the source** at an independently chosen transaction boundary. A position tells you how far the system claims to have progressed. The contents tell you which effects survived.
+
+## Try it offline
+
+Run these blocks in one Bash or zsh session at the repository root with jq. All data is synthetic. The local CLI reads ordered JSON Lines. Only the receipts need to travel to the checker.
+
+```sh
+set -eu
+set -o pipefail
+sk=./target/release/sketchy
+work=$(mktemp -d "${TMPDIR:-/tmp}/sketchy.XXXXXXXX")
+
+# The job owner chooses which facts must agree and how many source rows exist.
+cat > "$work/expected.json" <<'JSON'
+{"lineage":"shop","position":"commit-42","dataset":"balances",
+ "keys":["account"],"fields":["cents"],"source_rows":2}
+JSON
+
+# These headers simulate a collector. In production read each actual position.
+for copy in source replica restore; do
+  jq -c --arg id "$copy-42" '
+    . + {id:$id,rows:.source_rows,complete:true} | del(.source_rows)
+  ' "$work/expected.json" > "$work/$copy.jsonl"
+done
+printf '%s\n' '["alice","90"]' '["bob","110"]' >> "$work/source.jsonl"
+for copy in replica restore; do
+  printf '%s\n' '["alice","100"]' '["bob","100"]' >> "$work/$copy.jsonl"
+done
+```
+
+Hash each export once. Keep the receipts private. They contain metadata and digests. A short list of possible balances may be guessable even from its digest.
+
+```sh
+for copy in source replica restore; do
+  "$sk" snapshot < "$work/$copy.jsonl" > "$work/$copy.json"
+done
+jq -n --slurpfile expected "$work/expected.json" --slurpfile source "$work/source.json" \
+  --slurpfile replica "$work/replica.json" --slurpfile restore "$work/restore.json" '
+  {expected:$expected[0],source:$source[0],replica:$replica[0],restore:$restore[0]}
+' > "$work/check.json"
+"$sk" call check_snapshots < "$work/check.json" | jq '{verdict,holds,violations}'
+```
+
+Expect a rejection naming both copies. The same request works over HTTP or MCP. For a job use `sketchy gate snapshots < "$work/check.json"`. It exits nonzero here. Stop on any error or nonzero exit. The command cannot publish or restore data.
+
+## What if all three are wrong?
+
+Suppose the payment ledger proves the transfer happened but the source still says 100 and 100. Here we simulate that fault. The three exports agree. The first call passes. For the second call, a job owner has independently calculated the digest for 90 and 110 from the payment ledger.
+
+```sh
+sed 's/"90"/"100"/;s/"110"/"100"/' "$work/source.jsonl" |
+  "$sk" snapshot > "$work/stale.json"
+jq --slurpfile stale "$work/stale.json" '.source=$stale[0]' "$work/check.json" > "$work/shared.json"
+"$sk" gate snapshots < "$work/shared.json" | jq '{verdict,source_digest_checked}'
+
+# This fixed test vector is specific to the two accounts and column names above.
+pin=4d5315e564ba84b0ccadf374b70a3a5f425cdb36abe688339d969ef6ab250022
+jq --arg pin "$pin" '.expected.source_content_digest=$pin' "$work/shared.json" |
+  "$sk" call check_snapshots | jq '{verdict,matched,violations,source_digest_checked}'
+```
+
+The second call rejects the source. Both copies still appear under `matched` because they faithfully copied the wrong balances. In production, protect the expected configuration separately and require `source_digest_checked: true` if the independent check is mandatory. Copying the source's own digest into this field defeats the check.
+
+## Interpret the decision
+
+| Evidence | Decision |
+|---|---|
+| Both copies match the expected source | Pass |
+| The restore is missing or reports a different position | Hold |
+| All three agree but the source differs from the independent digest | Reject |
+| A comparable replica differs and the restore is unavailable | Reject |
+| Source row count disagrees with the independent expectation | Hold |
+| An export is truncated, unsorted or has duplicate keys | Collection fails |
+
+A confirmed violation wins over missing evidence. Check both `violations` and `holds`. A missing receipt produces a hold if there is no confirmed violation. A malformed request, including a missing required field in `expected`, fails before there is any decision. Never reuse the last result on error.
+
+## What the check covers
+
+- One export describes one complete projection of one dataset. Give each artifact a distinct ID. Obtain lineage, position and finality from the trusted collector. Names and positions are exact strings. A matching label cannot prove the right transaction was captured.
+- Supply one compact JSON object on the first line. Follow it with one JSON array per row, key columns first, then fields. Use strings for keys and strings or JSON null for values. Preserve null separately from the empty string. Pick one canonical representation for each type on every system.
+- Sort strictly by the tuple of decoded key strings in UTF-8 byte order. In this order "10" precedes "2". Source and copies may have different physical row order. The collector must sort each export before hashing.
+- Protect the expected contract, collection jobs and receipts independently. A checksum cannot authenticate its source. A fabricated or shared faulty input can still pass. A field left out of all three exports is invisible.
+- This compares observed state only. It cannot establish continuous replication, intermediate transaction atomicity or recovery time. Run a real restore, check its boundary independently and sample multiple points in time.
+
+## Wire format for collectors
+
+The first line requires all eight fields shown above, including `complete: true` and `rows` equal to the actual number of arrays. Provide 1–32 key names and 1–256 field names, unique across both lists. Labels must be 1–256 UTF-8 bytes with no control characters or surrounding whitespace. The row limit is 9,007,199,254,740,991. Each line including its terminator must fit in 1 MiB. A final newline is optional. Hashing makes one pass over sorted rows. Sorting and taking a consistent export are the caller’s responsibility.
+
+`snapshot` returns the header under `snapshot`, a `content_digest` and a `receipt_digest`. Send the entire receipt unchanged. The receipt checksum binds the metadata to the content to detect accidental edits. Anyone able to replace the export can recalculate that checksum. The gate's `check_id` identifies the comparison including the expected configuration and the three receipt slots.
+
+To reproduce the **content digest** in another language, feed SHA-256 the following bytes in order. Use unsigned 64-bit big-endian integers for every count and length.
+
+1. ASCII `snapshot-content-v1` and one zero byte.
+2. Key count, then each key name. Field count, then each field name. Encode each string as its UTF-8 **byte** length followed by those bytes.
+3. Row count, then each cell in row order, including keys. Encode strings as above. Encode JSON null as eight bytes of `ff` with no payload.
+
+Use 64 lowercase hexadecimal digits. JSON whitespace and escape choices disappear during decoding. Decimal scale, time zones and Unicode normalization remain your responsibility. The digest excludes the artifact ID and position so that separate captures can agree. The gate checks those labels separately.

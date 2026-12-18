@@ -31,6 +31,7 @@ pub mod quiet;
 pub mod relationships;
 pub mod server;
 pub mod shape;
+pub mod snapshots;
 pub mod sql;
 pub mod stream;
 pub mod wap;

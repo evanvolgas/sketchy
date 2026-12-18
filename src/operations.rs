@@ -87,6 +87,7 @@ macro_rules! operations {
         }
 
         pub fn invoke(name: &str, args: Value) -> Result<Value> {
+            ensure!(args.is_object(),"expected a JSON object");
             match name {
                 $($name => {
                     let request: $input = serde_json::from_value(args)?;
@@ -117,6 +118,8 @@ operations! {
         "Bound the numeric empirical distribution gap at all possible thresholds. Optionally verify a recount using finer cuts. Diagnostic only.",
     "alert_preview": crate::alerts::Preview =>
         "Simulate owner, page and recovery messages for one audited publication schedule. No messages are sent.",
+    "check_snapshots": crate::snapshots::CheckSnapshots =>
+        "Compare local snapshot receipts for source, replica and restore at one declared transaction boundary. Verify collectors independently. A pass only covers the supplied projections.",
     "audit_release": crate::wap::Release =>
         "Evaluate one Write Audit Publish release with a trusted manifest, per-output audits and cross-table checks. Does not move the catalog pointer.",
     "recheck_release": crate::wap::RecheckRelease =>
