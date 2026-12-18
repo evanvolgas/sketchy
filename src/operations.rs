@@ -108,7 +108,7 @@ operations! {
     "release_observation": crate::observation::ReleaseObservation =>
         "Check a single-output audit against scheduled and visible release identities. Return one routing observation. No publication, writes or messages.",
     "route_backtest": crate::attention::Backtest =>
-        "Compare interruption costs and missed pages on a labeled publication timeline. Incomplete labels prevent policy selection.",
+        "Compare interruption costs and missed pages. Use holdout to test the earlier winner on later closes. Incomplete labels prevent selection.",
     "dbt_review": crate::dbt::Review =>
         "Review small inline dbt Core PostgreSQL build artifacts against an independent model, test list and invocation ID. No files or database connections. Prefer dbt-check for private artifacts.",
     "shape_check": crate::shape::ShapeCheck =>

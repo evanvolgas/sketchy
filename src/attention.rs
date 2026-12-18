@@ -16,6 +16,14 @@ struct Thresholds {
     recovery_ticks: u16,
 }
 
+impl Thresholds {
+    fn apply(&self, preview: &mut Preview) {
+        preview.warn_after_ticks = self.warn_after_ticks;
+        preview.page_after_ticks = self.page_after_ticks;
+        preview.recovery_ticks = self.recovery_ticks;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum Need {
@@ -57,6 +65,15 @@ struct Budgets {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Holdout {
+    /// First scheduled tick reserved for testing the training winner.
+    first_tick: u64,
+    /// Absolute budgets for this later period alone.
+    budgets: Budgets,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Backtest {
     dataset: String,
     /// Match the same scope used for alert_preview and journal recording.
@@ -71,6 +88,8 @@ pub struct Backtest {
     /// Integer weights per event or tick, each between 1 and 1,000,000,000.
     costs: Costs,
     budgets: Budgets,
+    /// Optional forward test. No label may cross the split.
+    holdout: Option<Holdout>,
 }
 
 #[derive(Default, Serialize)]
@@ -82,11 +101,10 @@ struct Coverage {
 }
 
 impl Coverage {
-    fn measure(preview: &Preview, labels: &[Label]) -> Result<Self> {
+    fn measure(last_good_tick: u64, end: u64, labels: &[Label]) -> Result<Self> {
         let mut coverage = Self::default();
-        let mut previous = preview.last_good_tick;
+        let mut previous = last_good_tick;
         let mut reviewed = 0;
-        let end = preview.observations.last().unwrap().tick;
         for l in labels {
             ensure!(
                 l.first > previous && l.last >= l.first && l.last <= end,
@@ -101,7 +119,7 @@ impl Coverage {
                 Need::Page => coverage.page_incidents += 1,
             }
         }
-        coverage.unlabeled_ticks = preview.observations.len() as u64 - reviewed;
+        coverage.unlabeled_ticks = end - last_good_tick - reviewed;
         Ok(coverage)
     }
 
@@ -153,6 +171,7 @@ impl Score {
         coverage: &Coverage,
         costs: &Costs,
         budgets: &Budgets,
+        period: std::ops::Range<usize>,
     ) -> Result<Self> {
         preview.validate()?;
         let mut state = preview.initial();
@@ -163,10 +182,15 @@ impl Score {
             ..Self::default()
         };
         let (mut next, mut matched) = (0, false);
-        for obs in &preview.observations {
+        // Advance through the prefix even on the later test. Dropping an
+        // open page, recovery streak or generation at the split changes routes.
+        for (index, obs) in preview.observations[..period.end].iter().enumerate() {
             let Some(event) = preview.advance(&mut state, obs)? else {
                 continue;
             };
+            if index < period.start {
+                continue;
+            }
             let route = match event.route {
                 "resolve" => {
                     score.resolutions += 1;
@@ -255,7 +279,7 @@ impl Backtest {
             (1..=64).contains(&self.candidates.len())
                 && (1..=10000).contains(&n)
                 && self.labels.len() <= n
-                && self.candidates.len() * n <= 100_000,
+                && (self.holdout.is_some() || self.candidates.len() * n <= 100_000),
             "require 1..64 candidates, 1..10000 ticks, 100000 evaluations at most"
         );
         let costs = &self.costs;
@@ -287,19 +311,45 @@ impl Backtest {
                 "include every scheduled tick in sequence"
             );
         }
-        let coverage = Coverage::measure(&preview, &self.labels)?;
+        let split = if let Some(h) = &self.holdout {
+            let ix = preview
+                .observations
+                .partition_point(|o| o.tick < h.first_tick);
+            ensure!(
+                ix > 0 && ix < n,
+                "holdout must leave at least one earlier and one later tick"
+            );
+            ix
+        } else {
+            n
+        };
+        let end = preview.observations[split - 1].tick;
+        let cut = if self.holdout.is_some() {
+            ensure!(
+                self.candidates.len() * split + n <= 100_000,
+                "at most 100000 evaluations including holdout replay"
+            );
+            self.labels.partition_point(|l| l.first <= end)
+        } else {
+            self.labels.len()
+        };
+        let (earlier, later) = self.labels.split_at(cut);
+        ensure!(
+            earlier.iter().all(|l| l.last <= end),
+            "labels must stay within one period"
+        );
+        let coverage = Coverage::measure(preview.last_good_tick, end, earlier)?;
         let mut blockers = coverage.blockers();
         let mut scores = Vec::new();
-        for candidate in self.candidates {
-            preview.warn_after_ticks = candidate.warn_after_ticks;
-            preview.page_after_ticks = candidate.page_after_ticks;
-            preview.recovery_ticks = candidate.recovery_ticks;
+        for candidate in &self.candidates {
+            candidate.apply(&mut preview);
             scores.push(Score::replay(
                 &preview,
-                &self.labels,
+                earlier,
                 &coverage,
                 costs,
                 &self.budgets,
+                0..split,
             )?);
         }
         let best = scores
@@ -321,10 +371,30 @@ impl Backtest {
         if best.is_none() {
             blockers.push("no_candidate_within_budget");
         }
-        let selected = best.filter(|_| blockers.is_empty());
-        Ok(
-            json!({"dry_run":true,"observation_mode":observation_mode(preview.scope.is_some()),
-                "coverage":coverage,"scores":scores,"selection_blockers":blockers,"selected":selected}),
-        )
+        let winner = best.filter(|_| blockers.is_empty());
+        let mut result = json!({"dry_run":true,"observation_mode":observation_mode(preview.scope.is_some()),
+            "coverage":coverage,"scores":scores,"selected":winner});
+        if let Some(h) = &self.holdout {
+            let support = Coverage::measure(end, preview.observations[n - 1].tick, later)?;
+            // Validate the entire timeline even when there was no winner.
+            let candidate = &self.candidates[winner.unwrap_or(0)];
+            candidate.apply(&mut preview);
+            let score =
+                Score::replay(&preview, later, &support, &self.costs, &h.budgets, split..n)?;
+            let mut reasons = support.blockers();
+            if winner.is_none() {
+                reasons.push("no_training_winner");
+            } else if !score.over_budget.is_empty() {
+                reasons.push("over_budget");
+            }
+            if !reasons.is_empty() {
+                blockers.push("holdout_failed");
+                result["selected"] = Value::Null;
+            }
+            result["holdout"] = json!({"first_tick":h.first_tick,"training_winner":winner,
+                "coverage":support,"blockers":reasons,"score":winner.map(|_|score)});
+        }
+        result["selection_blockers"] = json!(blockers);
+        Ok(result)
     }
 }

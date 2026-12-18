@@ -75,6 +75,26 @@ jq '.budgets.max_pages = 0' examples/attention.json |
   "$sk" call route_backtest | jq .selected
 ```
 
+### Would the winner miss a shorter incident?
+
+Reserve a later interval with `holdout`. This synthetic drill repeats the schedule with one change. Readers see a healthy publication an hour earlier, before the winning policy would have paged. The label still requires a page.
+
+```sh
+jq '
+  .holdout = {first_tick:11, budgets:.budgets} |
+  .observations += (.observations | map(.tick += 10)) |
+  .labels += (.labels | map(.first += 10 | .last += 10)) |
+  .observations[17] = (.observations[19] | .tick = 18)
+' examples/attention.json |
+  "$sk" call route_backtest |
+  jq '{selected, training_winner:.holdout.training_winner,
+       missed_pages:.holdout.score.missed_pages}'
+```
+
+Expect training winner 1, one missed page and `selected: null`. Sketchy scores only the earlier winner on the later interval. The episode state carries across the boundary. A failure never promotes the runner-up.
+
+Use actual later observations for evaluation. Define both periods’ absolute budgets before testing. Put the boundary between labels. Each period needs full coverage, clean time and examples of both owner and page incidents. With no training winner there is no later score. After adjusting a rule, reserve another fresh interval.
+
 ## Replay a stream
 
 ```sh

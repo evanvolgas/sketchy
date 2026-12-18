@@ -147,3 +147,73 @@ fn reject_bad_labels_thresholds_and_timelines() {
         assert!(invoke("route_backtest", args).is_err(), "{field}");
     }
 }
+
+fn forward() -> Value {
+    let mut args = example();
+    for (field, keys) in [
+        ("observations", &["tick"][..]),
+        ("labels", &["first", "last"][..]),
+    ] {
+        let list = args[field].as_array_mut().unwrap();
+        for mut item in list.clone() {
+            for key in keys {
+                item[key] = json!(item[key].as_u64().unwrap() + 10);
+            }
+            list.push(item);
+        }
+    }
+    args["holdout"] = json!({"first_tick":11,"budgets":args["budgets"]});
+    args
+}
+
+#[test]
+fn forward_test_can_veto_but_cannot_replace_the_training_winner() {
+    let mut args = forward();
+    let original = run(example());
+    let ok = run(args.clone());
+    assert_eq!(ok["scores"], original["scores"]);
+    assert_eq!(ok["selected"], 1);
+    assert_eq!(ok["holdout"]["score"], original["scores"][1]);
+    // A shorter second incident needs paging sooner than the winner can manage.
+    args["observations"][17] = args["observations"][19].clone();
+    args["observations"][17]["tick"] = json!(18);
+    let failed = run(args);
+    assert_eq!(failed["scores"], original["scores"]);
+    assert_eq!(failed["holdout"]["training_winner"], 1);
+    assert_eq!(failed["holdout"]["score"]["missed_pages"], 1);
+    assert!(failed["selected"].is_null());
+    assert_eq!(failed["selection_blockers"], json!(["holdout_failed"]));
+}
+
+#[test]
+fn validation_keeps_pages_open_and_refuses_incomplete_coverage() {
+    let mut args = forward();
+    // Still paged at tick 11. Confirming the same issue must not send a second page.
+    args["observations"][9] = json!({"tick":10,"published":false,"reason":"waiting"});
+    args["observations"][10]["impact_confirmed"] = json!(true);
+    let ok = run(args.clone());
+    assert_eq!(ok["holdout"]["score"]["pages"], 1);
+    assert_eq!(ok["holdout"]["score"]["resolutions"], 3);
+    assert_eq!(ok["selected"], 1);
+    args["labels"][5]["first"] = json!(12);
+    let partial = run(args.clone());
+    assert!(partial["selected"].is_null());
+    assert_eq!(partial["holdout"]["blockers"], json!(["unlabeled_ticks"]));
+    assert!(partial["holdout"]["score"]["cost"].is_null());
+    args["budgets"]["max_pages"] = json!(0);
+    assert!(run(args.clone())["holdout"]["score"].is_null());
+    args["observations"][19]["reason"] = json!("");
+    assert!(invoke("route_backtest", args).is_err());
+}
+
+#[test]
+fn holdout_requires_a_later_distinct_period() {
+    for start in [1, 4, 9, 21] {
+        let mut args = forward();
+        args["holdout"]["first_tick"] = json!(start);
+        assert!(invoke("route_backtest", args).is_err());
+    }
+    let mut args = example();
+    args["labels"][4] = json!({"first":11,"last":11,"needed":"clean"});
+    assert!(invoke("route_backtest", args).is_err());
+}
