@@ -666,13 +666,33 @@ impl<'a> Block<'a> {
             }
             let active = state.active;
             let opened = state.step(policy, tick, &row.actual);
+            // All faults starting here share the same unmodified path.
+            // A natural opening rules out credit at that tick or later.
+            let longest = row
+                .trials
+                .iter()
+                .map(|t| t.changed.len())
+                .max()
+                .unwrap_or(0);
+            let quiet = if opened != 0 {
+                0
+            } else if longest > 1 {
+                clean.streaks.clone_from(&state.streaks);
+                clean.active = state.active;
+                (1..longest)
+                    .find(|&j| clean.step(policy, tick + j as u64, &self.rows[i + j].actual) != 0)
+                    .unwrap_or(longest)
+            } else {
+                longest
+            };
             for trial in &row.trials {
                 let scenario = &mut score.synthetic[trial.group];
-                let delay = if trial.changed.len() == 1 {
+                let delay = if quiet == 0 {
+                    None
+                } else if trial.changed.len() == 1 {
                     let idx = trial.rule;
                     let mut rule_state = before.get(idx).cloned().unwrap_or_default();
                     (!active
-                        && opened == 0
                         && rule_state
                             .update(
                                 policy,
@@ -683,16 +703,13 @@ impl<'a> Block<'a> {
                             .active)
                         .then_some(0)
                 } else {
-                    clean.streaks.clone_from(&before);
                     fault.streaks.clone_from(&before);
-                    clean.active = active;
                     fault.active = active;
                     let mut delay = None;
-                    for (j, values) in trial.changed.iter().enumerate() {
-                        let natural = clean.step(policy, tick + j as u64, &self.rows[i + j].actual);
+                    for (j, values) in trial.changed.iter().take(quiet).enumerate() {
                         let injected = fault.step(policy, tick + j as u64, values);
-                        if natural != 0 || injected != 0 {
-                            if natural == 0 && injected & (1 << trial.rule) != 0 {
+                        if injected != 0 {
+                            if injected & (1 << trial.rule) != 0 {
                                 delay = Some(j);
                             }
                             break;

@@ -166,6 +166,7 @@ impl Streak {
         self.breaches = 0;
         self.clear = 0;
     }
+    #[inline]
     pub(crate) fn update(
         &mut self,
         policy: &Policy,
