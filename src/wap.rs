@@ -66,6 +66,9 @@ pub struct EvidenceSet {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Audit {
+    /// Optional bound sql_reconcile query and final count vector.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconciliation: Option<crate::sql::reconcile::Reconcile>,
     pub revision: Revision,
     pub contract: Contract,
     pub tick: u64,
@@ -85,6 +88,9 @@ pub struct Audit {
 #[derive(Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
+    /// Pin this independently when requiring a keyed comparison.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconciliation_plan_id: Option<String>,
     #[serde(flatten)]
     pub revision: Revision,
     pub tick: u64,
@@ -100,6 +106,8 @@ pub struct Outcome {
 }
 #[derive(Debug, Serialize)]
 pub struct Receipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconciliation: Option<crate::sql::reconcile::Reconciliation>,
     pub identity: Identity,
     pub audit_id: String,
     pub verdict: &'static str,
@@ -152,6 +160,15 @@ impl Contract {
             }
         }
         digest(("sketchy-contract-v1", self))
+    }
+}
+
+impl Receipt {
+    pub(crate) fn check<'a>(&'a self, audit: &'a Audit, name: &str) -> Option<&'a u64> {
+        audit
+            .checks
+            .get(name)
+            .or_else(|| self.reconciliation.as_ref()?.checks.get(name))
     }
 }
 
@@ -224,14 +241,21 @@ impl Audit {
             "candidate must be a distinct revision"
         );
         let policy_digest = self.contract.digest()?;
+        let reconciliation = self
+            .reconciliation
+            .as_ref()
+            .map(|q| q.for_audit(self))
+            .transpose()?;
         let mut result = Receipt {
             identity: Identity {
+                reconciliation_plan_id: reconciliation.as_ref().map(|r| r.plan_id.clone()),
                 revision: r.clone(),
                 tick: self.tick,
                 expected_rows: self.expected_rows,
                 expected_partitions: self.expected_partitions.clone(),
                 policy_digest,
             },
+            reconciliation,
             audit_id: String::new(),
             verdict: "hold",
             violations: vec![],
@@ -255,8 +279,13 @@ impl Audit {
             "unexpected check"
         );
         for (name, max) in &self.contract.limits {
-            match self.checks.get(name) {
-                None => result.holds.push(format!("missing check {name}")),
+            match result.check(self, name) {
+                None => result.holds.push(match &result.reconciliation {
+                    Some(r) if name == "reconciliation_errors" => {
+                        format!("reconciliation unavailable ({})", r.status)
+                    }
+                    _ => format!("missing check {name}"),
+                }),
                 Some(n) if n > max => result
                     .violations
                     .push(format!("{name} has {n} violations, limit {max}")),

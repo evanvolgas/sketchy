@@ -243,6 +243,7 @@ impl Job {
             }
         }
         Ok(Audit {
+            reconciliation: None,
             revision: c.revision.clone(),
             tick: c.tick,
             expected_rows: c.expected_rows,

@@ -293,3 +293,83 @@ fn attached_reference_evidence_is_required_when_the_publisher_pins_a_plan() {
     r["checks"] = r["limits"].clone();
     assert_eq!(verify(&r, id)["eligible"], false);
 }
+
+fn ledger_audit() -> Value {
+    let mut a: Value = serde_json::from_str(include_str!("../examples/wap/audit.json")).unwrap();
+    a["contract"]["limits"]["reconciliation_errors"] = json!(0);
+    let mut q = request();
+    q["expected_rows"] = a["expected_rows"].clone();
+    q["binding"] = json!({"revision":a["revision"],"reference_revision":"ledger-42"});
+    q["plan_id"] = run(q.clone())["plan_id"].clone();
+    q["row"] = json!([1000, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 0, 0, 0]);
+    q["complete"] = json!(true);
+    a["reconciliation"] = q;
+    a
+}
+
+#[test]
+fn ledger_coverage_and_plan_are_part_of_the_publication_decision() {
+    let mut a = ledger_audit();
+    let audit = |a: &Value| invoke("audit", a.clone()).unwrap();
+    let approved = audit(&a);
+    assert_eq!(approved["verdict"], "pass");
+    assert_eq!(
+        approved["identity"]["reconciliation_plan_id"],
+        a["reconciliation"]["plan_id"]
+    );
+    for path in [
+        "/binding/reference_revision",
+        "/binding/revision/candidate_digest",
+        "/fields/0/column",
+        "/candidate/relation",
+    ] {
+        let mut altered = a.clone();
+        *altered["reconciliation"].pointer_mut(path).unwrap() = json!("different");
+        assert!(invoke("audit", altered).is_err());
+    }
+    a["reconciliation"]["complete"] = json!(false);
+    let pending = audit(&a);
+    assert_eq!(pending["verdict"], "hold");
+    assert_eq!(pending["reconciliation"]["status"], "incomplete");
+    a["reconciliation"]["complete"] = json!(true);
+    a["reconciliation"]["row"] = json!([999, 1000, 0, 0, 0, 0, 0, 0, 1, 0, 999, 0, 0, 0]);
+    assert_eq!(audit(&a)["verdict"], "hold");
+    a["reconciliation"]["row"] = json!([1000, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 2, 2, 1]);
+    let rejected = audit(&a);
+    assert_eq!(rejected["verdict"], "reject");
+    assert_eq!(
+        rejected["reconciliation"]["checks"]["reconciliation_errors"],
+        2
+    );
+    a["checks"]["reconciliation_errors"] = json!(0);
+    assert!(invoke("audit", a.clone()).is_err());
+    a.as_object_mut().unwrap().remove("reconciliation");
+    let downgraded = audit(&a);
+    assert_eq!(downgraded["verdict"], "pass");
+    let v = invoke(
+        "recheck",
+        json!({"current":approved["identity"],"audit":a,
+        "audit_id":downgraded["audit_id"]}),
+    )
+    .unwrap();
+    assert_eq!(v["eligible"], false);
+}
+
+#[test]
+fn lineage_reads_the_same_bound_key_counts_as_the_gate() {
+    let mut r: Value = serde_json::from_str(include_str!("../examples/wap/release.json")).unwrap();
+    let mut a = ledger_audit();
+    a["reconciliation"]["row"] = json!([1000, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 2, 2, 1]);
+    r["manifest"]["orders"] = invoke("audit", a.clone()).unwrap()["identity"].clone();
+    r["outputs"]["orders"] = a;
+    let pin = invoke("audit_release", r.clone()).unwrap()["receipt_digest"].clone();
+    let report = invoke(
+        "investigate_release",
+        json!({"receipt_digest":pin,"release":r,
+        "parents":{"orders":[],"payments":[],"ledger":[]},
+        "references":{"orders":{"reconciliation_errors":"ledger"}}}),
+    )
+    .unwrap();
+    assert_eq!(report["comparisons"][0]["result"], "failed");
+    assert_eq!(report["comparisons"][0]["violations"], 2);
+}

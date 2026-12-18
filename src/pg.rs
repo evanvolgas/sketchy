@@ -479,6 +479,7 @@ impl Job {
             },
         )]);
         let audit = Audit {
+            reconciliation: None,
             revision: Revision {
                 dataset: self.dataset,
                 scope: self.scope,

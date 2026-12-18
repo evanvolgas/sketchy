@@ -2,7 +2,7 @@
 
 A payment file passes its own checks. Orders pass too. The job reports three payment keys with no matching order. The release must stay private.
 
-Run these blocks in one shell from the repository root with Rust and `jq`. They use the [two-table fixture](../examples/wap/release.json). No database server is required. The [foreign key example](#where-did-the-orphan-count-come-from) also uses the sqlite3 command.
+Run these blocks in one shell from the repository root with Rust and `jq`. They use the [two-table fixture](../examples/wap/release.json). No database server is required. Both SQL examples use the sqlite3 command.
 
 ## What blocks this draft?
 
@@ -132,40 +132,39 @@ Use 1–4 key components. Both relations must expose the complete comparison sco
 
 ## Reconcile by key
 
-Two orders trade owners. A histogram of customer IDs is identical, yet both orders are wrong. Ask the source to compare each order against an independently sealed ledger.
+Two orders trade owners. A histogram of customer IDs is identical, yet both orders are wrong. Compare each order against an independently sealed ledger. This rehearsal runs the generated PostgreSQL query on integer data in SQLite.
 
 ```sh
-request='{
-  "candidate":{"dialect":"postgres","relation":"stage.orders","tick_column":"day_id"},
-  "reference":{"dialect":"postgres","relation":"ledger.orders","tick_column":"day_id"},
-  "keys":[{"column":"order_id","kind":"integer"}],
-  "fields":[{"column":"customer_id","kind":"integer"},{"column":"cents","kind":"integer"}],
-  "tick":42,"expected_rows":1000
-}'
+draft=examples/wap/audit.json
+request=$(jq '{
+  binding:{revision, reference_revision:"payments-42"},
+  candidate:{dialect:"postgres",relation:"orders",tick_column:"day_id"},
+  reference:{dialect:"postgres",relation:"ledger",tick_column:"day_id"},
+  keys:[{column:"order_id",kind:"integer"}],
+  fields:[{column:"customer_id",kind:"integer"},{column:"cents",kind:"integer"}],
+  tick, expected_rows
+}' "$draft")
 plan=$(echo "$request" | "$sk" call sql_reconcile)
-echo "$plan" | jq '{columns, then_field_mismatches}'
+row=$(sqlite3 -batch -bail -separator , :memory: "
+  CREATE TABLE ledger(day_id INTEGER, order_id INTEGER, customer_id INTEGER, cents INTEGER);
+  WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1000)
+  INSERT INTO ledger SELECT 42,i,i,100 FROM ids;
+  CREATE TABLE orders AS SELECT * FROM ledger;
+  UPDATE orders SET customer_id=3-customer_id WHERE order_id IN (1,2);
+  $(echo "$plan" | jq -er .sql)")
+query=$(echo "$request" | jq --arg id "$(echo "$plan" | jq -er .plan_id)" \
+  --argjson row "[$row]" '. + {plan_id:$id, complete:true, row:$row}')
+jq --argjson query "$query" '
+  .contract.limits.reconciliation_errors=0 | .reconciliation=$query' "$draft" |
+  "$sk" call audit |
+  jq '{verdict, violations, mismatches:.reconciliation.field_mismatches}'
 ```
 
-Run the generated `.sql` in one trusted read-only snapshot. The next block uses a **simulated** result. The first two counts are the draft and reference sizes. All 1,000 keys pair uniquely. Two have a mismatch, both in `customer_id` and neither in `cents`.
+Expect a rejection for two wrong customer IDs and zero wrong amounts. This example reuses simulated profiles and revisions. In a real job, run the query in one trusted read-only snapshot and collect all evidence against that same sealed candidate.
 
-```sh
-result=$(echo "$request" |
-  jq --arg id "$(echo "$plan" | jq -er .plan_id)" \
-    '. + {plan_id:$id, complete:true, row:[1000,1000,0,0,0,0,0,0,0,0,1000,2,2,0]}' |
-  "$sk" call sql_reconcile)
-echo "$result" | jq '{status, field_mismatches, checks}'
-```
+Have the publisher independently generate the approved plan from the exact revision, reference revision, keys, fields, relations and scope. Require its `reconciliation_plan_id` in the expected output identity and approve the new policy digest with the zero limit. Verify both at publication. An auditor that omits a field or substitutes a manual zero can still get a passing audit. The publisher’s plan pin catches the substitution. Keep an authenticated record of execution. A job that fabricates the result of the right plan can fool this check.
 
-Configure a required `reconciliation_errors` limit of zero in the approved contract. The job supplies the returned check alongside existing checks. The example edits a local fixture to illustrate this setup.
-
-```sh
-jq --argjson result "$result" '
-  .contract.limits.reconciliation_errors = 0 |
-  .checks += $result.checks' examples/wap/audit.json |
-  "$sk" call audit | jq '{verdict, violations}'
-```
-
-Expect a rejection for two errors. With `complete:false`, a wrong reference count, duplicate reference keys or null reference keys, the check is absent. The required contract then holds the draft unless another failure already rejects it. Start each attempt with fresh checks and never reuse an earlier zero.
+Attach one decoded query input as `reconciliation` and omit the manual `reconciliation_errors` count. The audit recomputes the plan ID and count. An incomplete result, inconsistent size or invalid ledger keys withhold the check. The required contract holds unless another failure rejects the draft. For a standalone comparison you can omit `binding` and send the ordered result, finality and plan ID back to `sql_reconcile`.
 
 - Use 1–4 key columns and 1–16 compared fields, identically named and typed on both sides. Use exact integers or unpadded text. Text compares as UTF-8 bytes. Two null field values match. Check required presence separately.
 - Null keys are counted by row. A repeated key on either side excludes the entire group from value comparisons. The error count combines null draft keys, duplicate draft key groups, missing and extra unique keys, and different matched keys. A paired key with several wrong fields counts once.

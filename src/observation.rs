@@ -12,6 +12,8 @@ use serde_json::Value;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Decision {
+    #[serde(rename = "reconciliation")]
+    _reconciliation: Option<Value>,
     identity: Identity,
     audit_id: String,
     verdict: Verdict,

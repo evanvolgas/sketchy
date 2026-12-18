@@ -5,16 +5,16 @@ use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Integer,
     Text,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Column {
     column: String,
@@ -32,9 +32,19 @@ impl Kind {
     }
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    revision: crate::wap::Revision,
+    /// Immutable snapshot identifier issued by the independent source.
+    reference_revision: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reconcile {
+    /// Required when attaching the result to an audit.
+    binding: Option<Binding>,
     candidate: Plan,
     reference: Plan,
     /// One to four key columns. Null or repeated keys are never matched.
@@ -48,6 +58,15 @@ pub struct Reconcile {
     plan_id: Option<String>,
     row: Option<Vec<u64>>,
     complete: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Reconciliation {
+    pub status: &'static str,
+    pub plan_id: String,
+    pub counts: BTreeMap<&'static str, u64>,
+    pub field_mismatches: BTreeMap<String, u64>,
+    pub checks: BTreeMap<&'static str, u64>,
 }
 
 const COLUMNS: [&str; 12] = [
@@ -191,7 +210,7 @@ impl Reconcile {
         ))
     }
 
-    pub fn run(self) -> Result<Value> {
+    fn plan(&self) -> Result<(String, String)> {
         let sql = self.statement()?;
         let id = crate::wap::digest((
             "sql-reconcile-v1",
@@ -202,14 +221,60 @@ impl Reconcile {
             &self.fields,
             self.expected_rows,
         ))?;
-        let Some(row) = &self.row else {
+        let id = match &self.binding {
+            Some(binding) => {
+                ensure!(
+                    !binding.reference_revision.trim().is_empty(),
+                    "missing reference revision"
+                );
+                crate::wap::digest(("sql-reconcile-bound-v1", id, binding))?
+            }
+            None => id,
+        };
+        Ok((sql, id))
+    }
+
+    pub fn run(&self) -> Result<Value> {
+        let (sql, id) = self.plan()?;
+        if self.row.is_none() {
             ensure!(
                 self.plan_id.is_none() && self.complete.is_none(),
                 "supply plan_id, row and complete together"
             );
             return Ok(json!({"plan_id":id,"sql":sql,"columns":COLUMNS,
                 "then_field_mismatches":self.fields.iter().map(|c|&c.column).collect::<Vec<_>>() }));
-        };
+        }
+        Ok(serde_json::to_value(self.decode(id)?)?)
+    }
+
+    pub(crate) fn for_audit(&self, audit: &crate::wap::Audit) -> Result<Reconciliation> {
+        ensure!(
+            self.binding
+                .as_ref()
+                .is_some_and(|b| b.revision == audit.revision)
+                && self.tick == audit.tick
+                && self.expected_rows == audit.expected_rows,
+            "reconciliation requires the same sealed revision, tick and expected count"
+        );
+        ensure!(
+            audit.contract.limits.contains_key("reconciliation_errors")
+                && !audit.checks.contains_key("reconciliation_errors"),
+            "require a reconciliation_errors limit and omit the manual count"
+        );
+        let (_, id) = self.plan()?;
+        let mut result = self.decode(id)?;
+        if result.counts["candidate_rows"] != audit.expected_rows {
+            result.status = "candidate_count_mismatch";
+            result.checks.clear();
+        }
+        Ok(result)
+    }
+
+    fn decode(&self, id: String) -> Result<Reconciliation> {
+        let row = self
+            .row
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing reconciliation counts"))?;
         ensure!(
             self.plan_id.as_deref() == Some(&id) && self.complete.is_some(),
             "missing finality or mismatched plan"
@@ -244,22 +309,25 @@ impl Reconcile {
             "matched"
         };
         let checks = match status {
-            "matched" => json!({"reconciliation_errors":0}),
-            "mismatch" => json!({"reconciliation_errors":u64::try_from(cn+cd+missing+extra+diff)?}),
-            _ => json!({}),
+            "matched" | "mismatch" => BTreeMap::from([(
+                "reconciliation_errors",
+                u64::try_from(cn + cd + missing + extra + diff)?,
+            )]),
+            _ => BTreeMap::new(),
         };
-        let counts = COLUMNS
-            .into_iter()
-            .zip(fixed)
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let by_field = self
+        let counts = COLUMNS.into_iter().zip(fixed.iter().copied()).collect();
+        let field_mismatches = self
             .fields
             .iter()
-            .map(|f| &f.column)
-            .zip(fields)
-            .collect::<std::collections::BTreeMap<_, _>>();
-        Ok(
-            json!({"status":status,"plan_id":id,"counts":counts,"field_mismatches":by_field,"checks":checks}),
-        )
+            .map(|f| f.column.clone())
+            .zip(fields.iter().copied())
+            .collect();
+        Ok(Reconciliation {
+            status,
+            plan_id: id,
+            counts,
+            field_mismatches,
+            checks,
+        })
     }
 }

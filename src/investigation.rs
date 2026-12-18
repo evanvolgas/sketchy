@@ -141,7 +141,7 @@ impl Investigation {
                 } else {
                     "no_declared_overlap"
                 };
-                let observed = audit.checks.get(check);
+                let observed = receipt.receipts[name].check(audit, check);
                 let result = match observed {
                     _ if statuses[name] == "identity_mismatch" => "identity_mismatch",
                     None => "missing",
