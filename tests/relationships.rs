@@ -181,3 +181,27 @@ fn duplicated_columns_do_not_multiply_affected_rows_or_flood_the_first_page() {
     assert_eq!(next["remaining"], 0);
     assert_ne!(first["suggestions"][0], next["suggestions"][0]);
 }
+
+#[test]
+fn one_active_tender_per_order_cannot_teach_a_sum() {
+    let mut history = (0..80)
+        .map(|i| {
+            let v = 1 + i % 3;
+            json!({"a":if i%2==0{v}else{0},"b":if i%2==1{v}else{0},"t":v})
+        })
+        .collect::<Vec<_>>();
+    let draft = vec![json!({"a":2,"b":3,"t":3})];
+    for i in [0, 1, 40, 41] {
+        let out = discover(history.clone(), draft.clone());
+        assert!(
+            !out["suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["kind"] == "sum")
+        );
+        history[i] = json!({"a":2,"b":3,"t":5});
+    }
+    let out = discover(history, draft);
+    assert_eq!(check(&out, "sum", &["a", "b", "t"])["violations"], 1);
+}

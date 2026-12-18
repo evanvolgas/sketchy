@@ -210,7 +210,7 @@ fn arithmetic<'a>(s: &mut Search<'a>, numbers: &[(&'a str, Numbers)]) {
                 s.consider(
                     kind,
                     &names,
-                    |part| informative(&terms, target, part),
+                    |part| informative(&terms, target, part, kind == "sum"),
                     |i| {
                         let expected = i128::from(target[i]?);
                         let mut value = i128::from(terms[0].1[i]?);
@@ -232,8 +232,14 @@ fn arithmetic<'a>(s: &mut Search<'a>, numbers: &[(&'a str, Numbers)]) {
 
 // Every term must vary on the same complete rows. Reject identities padded
 // with terms that always cancel, e.g. earned + tax - tax = earned.
-fn informative(terms: &[&(&str, Numbers)], target: &Numbers, part: Range<usize>) -> bool {
+fn informative(
+    terms: &[&(&str, Numbers)],
+    target: &Numbers,
+    part: Range<usize>,
+    sum: bool,
+) -> bool {
     let n = terms.len();
+    let mut combined = 0;
     let mut distinct: Vec<BTreeSet<i64>> = vec![BTreeSet::new(); n + 1];
     let mut subsets: Vec<_> = (1u32..(1 << n) - 1)
         .filter(|m| m.count_ones() >= 2)
@@ -256,6 +262,11 @@ fn informative(terms: &[&(&str, Numbers)], target: &Numbers, part: Range<usize>)
         if distinct[n].len() < 3 {
             distinct[n].insert(total);
         }
+        // With one active term per row, max and sum can be identical.
+        // Require repeated examples where copying any one input fails.
+        if !values[..n].contains(&i128::from(total)) {
+            combined += 1;
+        }
         subsets.retain(|m| {
             (0..n)
                 .filter(|k| *m & (1 << k) != 0)
@@ -263,7 +274,7 @@ fn informative(terms: &[&(&str, Numbers)], target: &Numbers, part: Range<usize>)
                 .sum::<i128>()
                 == 0
         });
-        if subsets.is_empty() && distinct.iter().all(|s| s.len() >= 3) {
+        if (!sum || combined >= 2) && subsets.is_empty() && distinct.iter().all(|s| s.len() >= 3) {
             return true;
         }
     }
