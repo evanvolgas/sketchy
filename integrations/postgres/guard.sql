@@ -11,6 +11,8 @@ CREATE TABLE sk_guard.revisions (
     scope text NOT NULL CHECK (btrim(scope) <> ''),
     revision text NOT NULL CHECK (btrim(revision) <> ''),
     tick bigint NOT NULL CHECK (tick >= 0),
+    staged_by name NOT NULL DEFAULT session_user,
+    staged_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'array'),
     row_count integer GENERATED ALWAYS AS (jsonb_array_length(payload)) STORED,
     digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
@@ -32,6 +34,29 @@ CREATE TABLE sk_guard.heads (
     FOREIGN KEY (dataset, scope, revision) REFERENCES sk_guard.revisions
 );
 
+-- Record each policy epoch, including an approval that restores a prior digest.
+-- Inside SECURITY DEFINER current_user is the owner. Record the session instead.
+CREATE TABLE sk_guard.authorizations (
+    dataset text NOT NULL,
+    scope text NOT NULL,
+    policy_generation bigint NOT NULL,
+    policy_digest text NOT NULL,
+    ttl_seconds integer NOT NULL,
+    require_attempt boolean NOT NULL,
+    approved_by name NOT NULL DEFAULT session_user,
+    approved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (dataset, scope, policy_generation)
+);
+CREATE FUNCTION sk_guard.record_policy() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, sk_guard, pg_temp AS $$
+BEGIN
+    INSERT INTO sk_guard.authorizations(dataset,scope,policy_generation,policy_digest,ttl_seconds,require_attempt)
+        VALUES(NEW.dataset,NEW.scope,NEW.policy_generation,NEW.policy_digest,NEW.ttl_seconds,NEW.require_attempt);
+    RETURN NEW;
+END $$;
+CREATE TRIGGER policy_approval AFTER INSERT OR UPDATE OF policy_generation ON sk_guard.heads
+    FOR EACH ROW EXECUTE FUNCTION sk_guard.record_policy();
+
 -- One active attempt per head, including pending and unsuccessful ones.
 -- The DB-issued attempt ID distinguishes separate runs of a deterministic audit.
 CREATE TABLE sk_guard.attempts (
@@ -43,11 +68,19 @@ CREATE TABLE sk_guard.attempts (
     base_generation bigint NOT NULL,
     policy_digest text NOT NULL,
     policy_generation bigint NOT NULL,
+    started_by name NOT NULL DEFAULT session_user,
     started_at timestamptz NOT NULL,
     expires_at timestamptz NOT NULL,
     audit_id text CHECK (audit_id ~ '^[0-9a-f]{64}$'),
     verdict text CHECK (verdict IN ('pass', 'hold', 'reject')),
+    receipt_digest text,
+    decided_by name,
+    decided_at timestamptz,
+    revoked_by name,
     revoked_at timestamptz,
+    FOREIGN KEY (dataset, scope, policy_generation) REFERENCES sk_guard.authorizations,
+    CHECK ((revoked_by IS NULL) = (revoked_at IS NULL)),
+    CHECK (num_nonnulls(verdict, receipt_digest, decided_by, decided_at) IN (0, 4)),
     CHECK ((audit_id IS NULL) = (verdict IS NULL)),
     FOREIGN KEY (dataset, scope, candidate) REFERENCES sk_guard.revisions,
     UNIQUE (dataset, scope, attempt)
@@ -64,6 +97,7 @@ CREATE TABLE sk_guard.publications (
     scope text NOT NULL,
     generation bigint NOT NULL,
     published_at timestamptz NOT NULL,
+    published_by name NOT NULL DEFAULT session_user,
     FOREIGN KEY (dataset, scope, attempt) REFERENCES sk_guard.attempts (dataset, scope, attempt),
     UNIQUE (dataset, scope, generation)
 );
@@ -158,7 +192,7 @@ SET search_path = pg_catalog, sk_guard, pg_temp AS $$
 BEGIN
     UPDATE sk_guard.heads SET active_attempt=NULL WHERE active_attempt=id;
     IF NOT FOUND THEN RETURN false; END IF;
-    UPDATE sk_guard.attempts SET revoked_at=clock_timestamp() WHERE attempt=id;
+    UPDATE sk_guard.attempts SET revoked_at=clock_timestamp(), revoked_by=session_user WHERE attempt=id;
     RETURN true;
 END $$;
 
@@ -168,6 +202,7 @@ CREATE FUNCTION sk_guard.decide(id bigint, receipt jsonb)
 RETURNS text LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, sk_guard, pg_temp AS $$
 DECLARE h sk_guard.heads; a sk_guard.attempts; r sk_guard.revisions;
+        fingerprint text := encode(sha256(convert_to(receipt::text, 'UTF8')), 'hex');
         key text := receipt->>'audit_id'; v text := receipt->>'verdict';
 BEGIN
     SELECT * INTO h FROM sk_guard.heads WHERE active_attempt=id FOR UPDATE;
@@ -191,12 +226,13 @@ BEGIN
     END IF;
     IF a.expires_at <= clock_timestamp() THEN RETURN 'expired'; END IF;
     IF a.verdict IS NOT NULL THEN
-        IF (a.audit_id,a.verdict)=(key,v) THEN RETURN 'already_recorded'; END IF;
+        IF a.receipt_digest=fingerprint THEN RETURN 'already_recorded'; END IF;
         -- A contradictory delivery must not leave an old pass live.
         PERFORM sk_guard.revoke_audit(id);
         RETURN 'conflict';
     END IF;
-    UPDATE sk_guard.attempts SET audit_id=key, verdict=v WHERE attempt=id;
+    UPDATE sk_guard.attempts SET audit_id=key, verdict=v, receipt_digest=fingerprint,
+        decided_by=session_user, decided_at=clock_timestamp() WHERE attempt=id;
     RETURN 'recorded';
 END $$;
 
@@ -222,7 +258,8 @@ BEGIN
     UPDATE sk_guard.heads
         SET revision=rev, generation=h.generation+1, active_attempt=NULL, published_at=ts
         WHERE dataset=d AND scope=s;
-    INSERT INTO sk_guard.publications VALUES(id,d,s,h.generation+1,ts);
+    INSERT INTO sk_guard.publications(attempt,dataset,scope,generation,published_at)
+        VALUES(id,d,s,h.generation+1,ts);
     RETURN 'applied';
 END $$;
 
@@ -231,7 +268,7 @@ REVOKE ALL ON ALL FUNCTIONS IN SCHEMA sk_guard FROM PUBLIC;
 GRANT USAGE ON SCHEMA sk_guard TO sk_authority,sk_writer,sk_observer,sk_auditor,sk_publisher,sk_reader;
 GRANT SELECT ON sk_guard.published TO sk_reader;
 GRANT SELECT ON sk_guard.heads,sk_guard.revisions,sk_guard.revision_rows,sk_guard.attempts,
-    sk_guard.publications TO sk_observer;
+    sk_guard.authorizations,sk_guard.publications TO sk_observer;
 GRANT EXECUTE ON FUNCTION sk_guard.stage TO sk_writer;
 GRANT EXECUTE ON FUNCTION sk_guard.bootstrap,sk_guard.configure TO sk_authority;
 GRANT EXECUTE ON FUNCTION sk_guard.begin_audit,sk_guard.decide TO sk_auditor;

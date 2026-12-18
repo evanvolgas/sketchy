@@ -38,6 +38,22 @@ Expect `Applied generation 9 once, reader sees exactly 1000 rows`.
 
 Every policy update cancels the active attempt, even if the old policy returns. To restore earlier data, audit that revision again.
 
+## Who approved the release?
+
+In the disposable database, an observer can trace each committed publication back to the sealed input, policy approval and decision. A rollback leaves no publication row. A retry with altered receipt evidence revokes the active decision, even when the audit ID and verdict match.
+
+```sql
+SELECT p.dataset, p.scope, p.generation, a.candidate, r.digest, r.staged_by,
+       a.policy_generation, a.policy_digest, z.approved_by, a.started_by,
+       a.audit_id, a.receipt_digest, a.decided_by, p.published_by, p.published_at
+FROM sk_guard.publications p
+JOIN sk_guard.attempts a USING (dataset, scope, attempt)
+JOIN sk_guard.authorizations z USING (dataset, scope, policy_generation, policy_digest)
+JOIN sk_guard.revisions r ON (r.dataset,r.scope,r.revision) = (a.dataset,a.scope,a.candidate);
+```
+
+The [session user](https://www.postgresql.org/docs/17/functions-info.html) identifies the database login. Shared credentials hide the human or service behind them. The protocol test uses distinct logins. The pilot uses an admin driver. Database administrators can alter the record. Keep full evidence in an independently protected store. To compare a retained receipt inside the same PostgreSQL version, hash its JSONB rendering with `encode(sha256(convert_to(receipt::jsonb::text,'UTF8')),'hex')`.
+
 ## Limits
 
 This single-scope fixture uses an admin test driver. Separate authenticated roles in deployment. Protect the audit transport and retain full receipts privately. Receipts are unsigned. The protocol tests use generic `gate` receipts without the [PostgreSQL collector’s](../pilot/README.md) attempt binding and policy digest. Keep the two paths separate.

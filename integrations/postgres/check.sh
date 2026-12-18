@@ -20,9 +20,19 @@ done
 query -c 'SELECT version()'
 query < roles.sql
 query < guard.sql
+# Exercise separate sessions. A SET ROLE in the admin session would still log postgres.
+query -c 'CREATE ROLE policy_job LOGIN IN ROLE sk_authority;
+          CREATE ROLE writer_job LOGIN IN ROLE sk_writer;
+          CREATE ROLE audit_job LOGIN IN ROLE sk_auditor;
+          CREATE ROLE publish_job LOGIN IN ROLE sk_publisher;'
+session() {
+    local principal=$1
+    shift
+    docker exec -i "$container" psql -U "$principal" -d postgres -X -qAt -v ON_ERROR_STOP=1 "$@"
+}
 query < fixture.sql >/dev/null
 approved=3d7dfe09a2942e4f065c6f1ddb22b76b321d2064162889076ae1c5527dbd90e8
-query -c "SET ROLE sk_authority; SELECT sk_guard.bootstrap('orders','day42','old',8,'$approved',300,false)"
+session policy_job -c "SELECT sk_guard.bootstrap('orders','day42','old',8,'$approved',300,false)"
 expect() {
     if [[ "$1" != "$2" ]]; then
         echo "Expected $2 and got $1" >&2
@@ -50,7 +60,10 @@ must_fail "SET ROLE sk_writer; SELECT sk_guard.stage('orders','day42','good',42,
 must_fail "SET ROLE sk_writer; SELECT sk_guard.stage('orders','day42','bad',42,'[{}]')" 'invalid order shape'
 # An identical retry may return the same digest, but cannot change a revision.
 stage_retry="SET ROLE sk_writer; SELECT sk_guard.stage('orders','new','same',43,'[]')"
-expect "$(query -c "$stage_retry")" "$(query -c "$stage_retry")"
+expect "$(session writer_job -c "$stage_retry")" "$(query -c "$stage_retry")"
+expect "$(query -c "SET ROLE sk_observer; SELECT staged_by FROM sk_guard.revisions WHERE scope='new'")" writer_job
+must_fail 'SET ROLE sk_reader; SELECT * FROM sk_guard.authorizations' 'permission denied'
+must_fail 'SET ROLE sk_authority; DELETE FROM sk_guard.authorizations' 'permission denied'
 must_fail "SET ROLE sk_writer; SELECT sk_guard.stage('orders','new','same',44,'[]')" 'revision already sealed'
 echo "Role isolation, immutable drafts and retry checks passed"
 
@@ -105,23 +118,21 @@ gate() {
         select(.verdict==$expected and .identity.policy_digest==$policy)' <<<"$receipt"
 }
 reserve() {
-    query -c "SET ROLE sk_auditor; SELECT sk_guard.begin_audit('orders','day42','$1')"
+    session audit_job -c "SELECT sk_guard.begin_audit('orders','day42','$1')"
 }
 record() {
-    query -v "attempt=$1" -v "receipt=$2" <<'SQL'
-SET ROLE sk_auditor;
+    session audit_job -v "attempt=$1" -v "receipt=$2" <<'SQL'
 SELECT sk_guard.decide(:'attempt'::bigint, :'receipt'::jsonb);
 SQL
 }
 publish() {
-    query -v "attempt=$1" -v "receipt=$2" <<'SQL'
-SET ROLE sk_publisher;
+    session publish_job -v "attempt=$1" -v "receipt=$2" <<'SQL'
 SELECT sk_guard.publish('orders','day42',:'receipt'::jsonb->'identity'->>'candidate_revision',
                         :'attempt'::bigint,:'receipt'::jsonb->>'audit_id');
 SQL
 }
 configure() {
-    query -c "SET ROLE sk_authority; SELECT sk_guard.configure('orders','day42','$1',$2)" >/dev/null
+    session policy_job -c "SELECT sk_guard.configure('orders','day42','$1',$2)" >/dev/null
 }
 a=$(reserve swapped)
 bad=$(gate swapped reject)
@@ -155,6 +166,13 @@ expect "$(record "$id" "$good")" recorded
 expect "$(record "$id" "$(jq -c '.violations=["contradiction"]' <<<"$good")")" identity_mismatch
 expect "$(publish "$id" "$good")" held
 
+# Matching audit ID, verdict and revision are insufficient if any evidence changes.
+id=$(reserve good)
+expect "$(record "$id" "$good")" recorded
+expect "$(record "$id" "$(jq -c '.warnings=["changed"]' <<<"$good")")" conflict
+expect "$(publish "$id" "$good")" held
+expect "$(query -c "SET ROLE sk_observer; SELECT revoked_by FROM sk_guard.attempts WHERE attempt=$id")" audit_job
+
 for field in candidate_digest policy_digest tick expected_rows base_generation; do
     id=$(reserve good)
     changed=$(jq -c --arg k "$field" '.identity[$k] |=
@@ -164,7 +182,7 @@ for field in candidate_digest policy_digest tick expected_rows base_generation; 
 done
 id=$(reserve good)
 expect "$(record "$id" "$good")" recorded
-expect "$(query -c "SET ROLE sk_authority; SELECT sk_guard.revoke_audit($id)")" t
+expect "$(session policy_job -c "SELECT sk_guard.revoke_audit($id)")" t
 expect "$(publish "$id" "$good")" held
 expect "$(record "$id" "$good")" inactive
 
@@ -221,4 +239,10 @@ expect "$(visible)" "good|9|200"
 expect "$(publish "$id" "$good")" already_applied
 expect "$(query -c 'SET ROLE sk_observer; SELECT count(*) FROM sk_guard.publications')" 1
 expect "$(query -c 'SET ROLE sk_reader; SELECT count(*) FROM sk_guard.published')" 1000
+expect "$(query -c "SET ROLE sk_observer;
+    SELECT approved_by,started_by,decided_by,published_by,length(receipt_digest),a.policy_generation
+    FROM sk_guard.publications JOIN sk_guard.attempts a USING (dataset,scope,attempt)
+    JOIN sk_guard.authorizations USING (dataset,scope,policy_generation,policy_digest)
+    WHERE a.attempt=$id")" 'policy_job|audit_job|audit_job|publish_job|64|5'
+echo "Verified policy, audit and publisher sessions for the committed generation"
 echo "Applied generation 9 once, reader sees exactly 1000 rows"
