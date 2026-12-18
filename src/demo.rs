@@ -55,3 +55,29 @@ pub fn demo() -> Result<Value> {
         "required_tests":report.checks.len(),"after_price_swap":wrong,"corrected":corrected,"published":false}),
     )
 }
+
+/// A repeating weekly pattern, tiny routine fluctuations, and two independently
+/// labelled failures. No bounds, season length or candidate policies provided.
+pub fn learning_request() -> Value {
+    let history = (0..140)
+        .map(|tick| {
+            let total = [1200, 1100, 1050, 1150, 1400, 800, 700][tick % 7];
+            let nulls = if matches!(tick, 83 | 118) {
+                total / 5
+            } else {
+                tick % 3
+            };
+            let low = (total - nulls) * (if tick % 7 < 5 { 60 } else { 35 }) / 100 + tick % 5;
+            json!({"bins":[low, total-nulls-low], "nulls":nulls, "invalid":0})
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "series":"orders.price", "layout":{"column":"price","cuts":[10]},
+        "history":history, "signals":["shape","nulls","volume"],
+        "max_false_opens":2,"budget_ticks":30,
+        "incidents":[
+            {"first":83,"last":83,"signal":"nulls"},
+            {"first":118,"last":118,"signal":"nulls"}
+        ]
+    })
+}

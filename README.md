@@ -9,6 +9,7 @@
 
 <p align="center">
   <a href="#try-it">Quickstart</a> ·
+  <a href="docs/learning.md">Learn thresholds</a> ·
   <a href="examples/README.md">Examples</a> ·
   <a href="docs/api.md">MCP &amp; API</a> ·
   <a href="docs/faq.md">FAQ</a>
@@ -36,6 +37,14 @@ PASS — after the correction, every amount reconciles.
 ```
 
 The demo uses 1,000 synthetic rows and recorded dbt results. No credentials or database required. [Try the retail CSVs](examples/README.md#measure-price-drift) for the opposite case, where prices shift sharply and the data may still be correct.
+
+## Let Sketchy choose thresholds
+
+```sh
+target/release/sketchy demo learn
+```
+
+Watch Sketchy find a weekly pattern in 140 days of orders, compare alert rules and test the winner on the last 35 days. It can decline to recommend a policy when it misses a known incident or creates too many interruptions. [Learn from CSV or warehouse counts and score the next window](docs/learning.md).
 
 ## Write, Audit, Publish
 

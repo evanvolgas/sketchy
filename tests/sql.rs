@@ -1,6 +1,6 @@
-use serde_json::json;
-use sketchy::Policy;
+use serde_json::{Value, json};
 use sketchy::sql::{Dialect, Plan};
+use sketchy::{Policy, operations::invoke};
 
 fn policy(categorical: bool) -> Policy {
     let layout = if categorical {
@@ -22,6 +22,76 @@ fn plan(dialect: Dialect) -> Plan {
         relation: "orders".into(),
         tick_column: "window_id".into(),
         snapshot_id: (dialect == Dialect::Iceberg).then(|| "8954597067493422955".into()),
+    }
+}
+
+fn history(plan: &Plan) -> Value {
+    json!({"plan":plan, "series":"orders.price", "layout":policy(false).layout, "first":1, "last":48})
+}
+
+#[test]
+fn grouped_history_feeds_learning_without_a_policy() {
+    for d in [
+        Dialect::Postgres,
+        Dialect::MySql,
+        Dialect::BigQuery,
+        Dialect::Snowflake,
+        Dialect::Iceberg,
+    ] {
+        let mut args = history(&plan(d));
+        let query = invoke("sql_history", args.clone()).unwrap();
+        let sql = query["sql"].as_str().unwrap();
+        assert_eq!(sql.matches("SELECT ").count(), 1);
+        assert!(sql.contains("BETWEEN 1 AND 48\nGROUP BY") && sql.contains("\nORDER BY"));
+        assert_eq!(sql.contains("FOR VERSION AS OF"), d == Dialect::Iceberg);
+        args["plan_id"] = query["plan_id"].clone();
+        args["complete"] = json!(true);
+        args["rows"] = json!(
+            (1..=48)
+                .map(|tick| [tick, 1001, 1, 0, 50, 50, 500, 300, 100])
+                .collect::<Vec<_>>()
+        );
+        let fit = invoke("sql_history", args).unwrap();
+        assert_eq!(
+            fit["history"][47],
+            json!({"tick":48,"bins":[50,50,500,300,100],"nulls":1,"invalid":0})
+        );
+        assert_eq!(invoke("learn", fit).unwrap()["through_tick"], 48);
+    }
+}
+
+#[test]
+fn grouped_history_rejects_mixed_incomplete_or_inconsistent_results() {
+    let mut args = history(&plan(Dialect::Iceberg));
+    let id = invoke("sql_history", args.clone()).unwrap()["plan_id"].clone();
+    args["rows"] = json!(
+        (1..=48)
+            .map(|tick| [tick, 100, 0, 0, 0, 0, 50, 50, 0])
+            .collect::<Vec<_>>()
+    );
+    assert!(invoke("sql_history", args.clone()).is_err());
+    args["complete"] = json!(true);
+    args["plan_id"] = id;
+    for (key, bad) in [
+        ("/series", json!("other")),
+        ("/plan/snapshot_id", json!(null)),
+        ("/plan/snapshot_id", json!("123")),
+        ("/complete", json!(false)),
+        ("/rows", json!([])),
+        ("/rows/1", json!([])),
+        ("/rows/1/0", json!(1)),
+        ("/rows/1/1", json!(99)),
+        ("/rows/1/4", json!(u64::MAX)),
+        ("/rows/1", json!([2, 0, 0, 0, 0, 0, 0, 0, 0])),
+    ] {
+        let mut broken = args.clone();
+        *broken.pointer_mut(key).unwrap() = bad;
+        assert!(invoke("sql_history", broken).is_err(), "{key}");
+    }
+    for last in [0, 47, 2049, u64::MAX] {
+        let mut request = history(&plan(Dialect::Postgres));
+        request["last"] = json!(last);
+        assert!(invoke("sql_history", request).is_err());
     }
 }
 
@@ -198,6 +268,13 @@ mod live {
         let cat = policy(true);
         let mut batch = [num.clone(), cat.clone()];
         batch[0].series = "orders.price".into();
+        let mut request = history(&p);
+        let grouped = invoke("sql_history", request.clone()).unwrap();
+        let other_ticks = (1..=48)
+            .filter(|i| !matches!(i, 41 | 42))
+            .map(|i| format!("({i},10)"))
+            .collect::<Vec<_>>()
+            .join(",");
         let sql = format!(
             "CREATE TEMPORARY TABLE orders (window_id BIGINT, price {ty}, country VARCHAR(128));
             INSERT INTO orders VALUES
@@ -207,14 +284,22 @@ mod live {
             {};
             {};
             {extra}
+            {};
+            INSERT INTO orders (window_id, price) VALUES {other_ticks};
             {};",
             p.query(&cat, 42).unwrap(),
             p.query(&num, 43).unwrap(),
             p.batch_query(&batch, 42).unwrap(),
-            p.query(&num, 42).unwrap()
+            p.query(&num, 42).unwrap(),
+            grouped["sql"].as_str().unwrap()
         );
         let rows: Vec<_> = container.query(&sql).lines().map(counts).collect();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 4 + 48);
+        request["rows"] = json!(&rows[4..]);
+        request["complete"] = json!(true);
+        request["plan_id"] = grouped["plan_id"].clone();
+        let profiles = invoke("sql_history", request).unwrap();
+        assert_eq!(profiles["history"][41]["bins"], json!(&rows[3][3..]));
         assert_eq!(rows[0], [8, 1, 0, 1, 1, 1, 1, 1, 2]);
         assert_eq!(rows[1], [0; 8]);
         let invalid = if extra.is_empty() { 0 } else { 3 };
@@ -260,7 +345,6 @@ mod live {
     #[test]
     #[ignore = "starts a disposable PostgreSQL 17 container"]
     fn postgres_refinement() {
-        use sketchy::operations::invoke;
         let container = postgres_db("none");
         // No other session writes to this isolated fixture. Record both price
         // windows once and measure exactly those rows on both passes.
@@ -367,12 +451,16 @@ mod live {
         p.snapshot_id = Some(setup.lines().last().unwrap().into());
         let num = p.query(&policy(false), 42).unwrap();
         let cat = p.query(&policy(true), 42).unwrap();
+        let grouped = invoke("sql_history", history(&p)).unwrap();
         let output = trino.query(&format!(
             "DELETE FROM lake.raw.orders WHERE country='uk'; {num}; {cat};
-             SELECT count(*) FROM lake.raw.orders WHERE window_id=42;"
+             {}; SELECT count(*) FROM lake.raw.orders WHERE window_id=42;",
+            grouped["sql"].as_str().unwrap()
         ));
         let mut lines = output.lines().rev();
         assert_eq!(lines.next(), Some("1"));
+        assert_eq!(lines.next(), Some("42\t2\t0\t1\t0\t0\t0\t1\t0"));
+        assert_eq!(lines.next(), Some("41\t1\t0\t0\t0\t0\t0\t0\t1"));
         assert_eq!(lines.next(), Some("2\t0\t0\t1\t1\t0\t0\t0\t0"));
         assert_eq!(lines.next(), Some("2\t0\t1\t0\t0\t0\t1\t0"));
     }

@@ -12,6 +12,20 @@ pub enum Signal {
     Volume,
     Tail,
 }
+impl Signal {
+    // Share measurements between live monitoring and automatic policy selection.
+    pub(crate) fn measure(self, e: &Evidence, min_rows: u64) -> Option<f64> {
+        match self {
+            Self::Volume => e.volume.map(f64::abs),
+            Self::Shape if e.current.valid() >= min_rows => e.shape,
+            Self::Tail if e.current.valid() >= min_rows => e.tail,
+            Self::Nulls if e.current.rows() >= min_rows => e.nulls,
+            Self::Invalid if e.current.rows() >= min_rows => e.invalid,
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
@@ -113,19 +127,24 @@ pub struct Decision {
     pub valid_trained: Option<u64>,
     pub learning: bool,
 }
-#[derive(Debug, Default)]
-struct Streak {
+#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Streak {
     breaches: u64,
     clear: u64,
     active: bool,
     urgent_seen: bool,
 }
 impl Streak {
+    pub(crate) fn breached(&self) -> bool {
+        self.breaches > 0
+    }
+
     fn interrupt(&mut self) {
         self.breaches = 0;
         self.clear = 0;
     }
-    fn update(&mut self, policy: &Policy, rule: &Rule, value: Option<f64>) -> Reading {
+    pub(crate) fn update(&mut self, policy: &Policy, rule: &Rule, value: Option<f64>) -> Reading {
         let was_active = self.active;
         // Proportions are subtracted before comparison. Allow for binary64
         // rounding at a boundary, e.g. 30% minus 20% against 10 pp.
@@ -177,7 +196,7 @@ pub struct Monitor {
     slots: HashMap<u64, (u64, Counts)>,
     distributions: HashMap<u64, (u64, Counts)>,
     last: Option<u64>,
-    streaks: Vec<Streak>,
+    pub(crate) streaks: Vec<Streak>,
 }
 impl Monitor {
     pub fn new(policy: Policy) -> Result<Self> {
@@ -189,6 +208,37 @@ impl Monitor {
             distributions: HashMap::new(),
             last: None,
         })
+    }
+
+    /// Restore a fully trained, fixed reference. Start a new observation streak.
+    pub(crate) fn from_reference(policy: Policy, slots: Vec<Counts>, last: u64) -> Result<Self> {
+        let mut monitor = Self::new(policy)?;
+        let p = &monitor.policy;
+        ensure!(
+            slots.len() as u64 == p.period,
+            "incomplete seasonal reference"
+        );
+        let required = p
+            .min_rows
+            .checked_mul(p.train)
+            .ok_or_else(|| anyhow::anyhow!("reference support overflow"))?;
+        let distributions = p.training_contract().3;
+        for (slot, counts) in slots.into_iter().enumerate() {
+            counts.validate(&p.layout)?;
+            ensure!(counts.rows() >= required, "insufficient reference rows");
+            if distributions {
+                ensure!(
+                    counts.valid() >= required,
+                    "insufficient valid reference rows"
+                );
+                monitor
+                    .distributions
+                    .insert(slot as u64, (p.train, counts.clone()));
+            }
+            monitor.slots.insert(slot as u64, (p.train, counts));
+        }
+        monitor.last = Some(last);
+        Ok(monitor)
     }
 
     pub fn observe(&mut self, window: Window) -> Result<Decision> {
@@ -277,16 +327,7 @@ impl Monitor {
         let mut signals = Vec::new();
         if let Some(e) = &evidence {
             for (streak, rule) in self.streaks.iter_mut().zip(&p.rules) {
-                let enough = e.current.rows() >= p.min_rows;
-                let valid = e.current.valid() >= p.min_rows;
-                let value = match rule.signal {
-                    Signal::Volume => e.volume.map(f64::abs),
-                    Signal::Shape if valid => e.shape,
-                    Signal::Tail if valid => e.tail,
-                    Signal::Nulls if enough => e.nulls,
-                    Signal::Invalid if enough => e.invalid,
-                    _ => None,
-                };
+                let value = rule.signal.measure(e, p.min_rows);
                 signals.push(streak.update(p, rule, value));
             }
             status = if signals.iter().any(|s| s.breached) {

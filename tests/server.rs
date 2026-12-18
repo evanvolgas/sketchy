@@ -113,6 +113,10 @@ async fn stdio_discovery_execution_and_validation() {
             .unwrap();
         let mut tx = child.stdin.take().unwrap();
         let mut rx = BufReader::new(child.stdout.take().unwrap()).lines();
+        let learning = sketchy::demo::learning_request();
+        let fit = operations::invoke("learn",learning.clone()).unwrap();
+        let shadow = json!({"policy":fit["policy"],"reference":fit["reference"],
+            "windows":[{"series":learning["series"],"layout":learning["layout"],"tick":140,"complete":true,"bins":[600,300],"nulls":300,"invalid":0}]});
         let requests = [
             json!({"id":1, "method":"initialize", "params":{
                 "protocolVersion":"2025-11-25","capabilities":{},
@@ -126,6 +130,8 @@ async fn stdio_discovery_execution_and_validation() {
             json!({"id":7, "method":"tools/call","params":{"name":"audit_release","arguments":serde_json::from_str::<Value>(include_str!("../examples/wap/release.json")).unwrap()}}),
             json!({"id":8, "method":"tools/call","params":{"name":"shape_check","arguments":serde_json::from_str::<Value>(include_str!("../examples/shape.json")).unwrap()}}),
             json!({"id":9, "method":"tools/call","params":{"name":"alert_preview","arguments":serde_json::from_str::<Value>(include_str!("../examples/alerts.json")).unwrap()}}),
+            json!({"id":10, "method":"tools/call","params":{"name":"learn","arguments":learning}}),
+            json!({"id":11, "method":"tools/call","params":{"name":"shadow","arguments":shadow}}),
         ];
         for mut req in requests {
             req["jsonrpc"] = json!("2.0");
@@ -161,7 +167,7 @@ async fn stdio_discovery_execution_and_validation() {
                     assert_eq!(r["receipts"]["payments"]["verdict"],"pass");
                     assert_eq!(r["holds"],json!([]));
                 },
-                8 | 9 => {
+                8..=11 => {
                     let name = req["params"]["name"].as_str().unwrap();
                     let body = req["params"]["arguments"].to_string();
                     let (status, http) = request(&format!("/v1/{name}"), Some(body), "localhost", None).await;
@@ -170,6 +176,11 @@ async fn stdio_discovery_execution_and_validation() {
                     if id == 8 {
                         assert_eq!(http["original"]["status"], "unresolved");
                         assert_eq!(http["refined"]["status"], "at_or_above");
+                    } else if id == 10 {
+                        assert_eq!(http,fit);
+                    } else if id == 11 {
+                        assert_eq!(http["openings"],1);
+                        assert_eq!(http["next_reference"]["through_tick"],140);
                     } else {
                         assert_eq!(http["dry_run"], true);
                         assert_eq!(http["events"][1]["route"], "page");

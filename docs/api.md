@@ -60,6 +60,9 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 
 | Name | Arguments | Result and interpretation |
 |---|---|---|
+| `learn` | `series`, `layout`, `history`, optional signals, budgets and incident labels | [Learn thresholds](learning.md). Check `status`, `blockers` and `holdout`. Only `shadow` returns a policy and reference. |
+| `shadow` | `policy`, `reference`, consecutive `windows`, optional `feedback` | Frozen predictions, optional reviewed batch scores and a `next_reference` checkpoint. |
+| `sql_history` | `plan`, `series`, `layout`, `first`, `last`, optionally `plan_id`, `rows`, `complete` | [Grouped SQL or validated input for learning](#warehouse-history). |
 | `dbt_review` | `policy`, `manifest`, `run_results`, `exit_code` | [Artifact review](../integrations/dbt/README.md) for small, approved PostgreSQL dbt Core builds. Prefer `dbt-check` locally to avoid sending private SQL. |
 | `route_backtest` | Schedule, observations, candidates, labels, costs and budgets | [Costs, missed incidents, coverage and selection](../examples/attention.json). An incomplete review prevents selection. |
 | `journal_history` | `name`, optional `after_tick`, `limit`, `all_ticks` | Only when [configured at startup](#alert-journal). Returns proposed transitions and current state. |
@@ -82,6 +85,22 @@ The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five r
 | `calibrate` | `candidates`, `windows`, inclusive incident `labels`, `costs`, `max_misses`, `max_false_opens` | Scores in input order and the selected zero-based index, or null when no candidate meets both budgets. Supply fully adjudicated history. Test the selection on separate data. |
 
 For example, a plan can be `{"dialect":"postgres","relation":"invoices","tick_column":"window_id"}`. For the profile above the matching decode row is `[5,1,1,0,2,0,1]`. See the [query builder](../src/sql.rs) for type and dialect constraints. The [integration test](../tests/server.rs) walks from a SQL plan through decoding, comparison and replay to a calibrated decision on a synthetic null spike.
+
+## Warehouse history
+
+Use one grouped query for a consecutive range of integer window IDs. This example prints SQL locally.
+
+```sh
+target/release/sketchy call sql_history <<'JSON'
+{
+  "plan": {"dialect":"postgres","relation":"orders","tick_column":"day"},
+  "series":"orders.price","layout":{"column":"price","cuts":[10]},
+  "first":0,"last":139
+}
+JSON
+```
+
+Run the returned SQL in your own read-only job. Send the same request again with its `plan_id`, `complete: true` and `rows` in query order. Each row starts with tick, total, nulls and invalids, followed by bin counts. For example, `[0,1200,0,0,720,480]` has 720 prices below 10. Verify finality and source identity independently. Missing ticks and inconsistent counts fail decoding. Pass the result to `learn`. Iceberg plans require a pinned `snapshot_id`.
 
 ## Alert journal
 

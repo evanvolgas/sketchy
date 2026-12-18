@@ -12,6 +12,8 @@ const USAGE: &str = "Sketchy checks a staged data release before publication.
 Try sketchy demo for an offline example. Use sketchy tools --list for MCP operations.
 
 sketchy demo [--json]
+sketchy demo learn [--request | --json]
+sketchy learn-csv SERIES TICK_COLUMN VALUE_COLUMN FILE.csv [OPTIONS.json]
 sketchy mcp | serve [PORT] | tools [--list | NAME] | call OPERATION < request.json
 sketchy journal record DB NAME < observations.json
 sketchy journal read DB < query.json
@@ -25,6 +27,9 @@ sketchy replay POLICY < windows.jsonl | stream POLICY PARTITIONS [EXPECTED_TICKS
 fn help(command: Option<&str>) {
     println!("{USAGE}");
     let detail = match command {
+        Some("learn-csv") => {
+            "Use a numeric CSV sorted by consecutive integer ticks. Supply at least 48 complete windows. Shadow only. Check status and blockers before using a result."
+        }
         Some("gate") => {
             "Supply an audit on stdin. Use gate release for a multi-output request. Only a pass exits zero."
         }
@@ -168,6 +173,44 @@ No data was published. For the live PostgreSQL rehearsal, run bash integrations/
     Ok(())
 }
 
+fn learning_demo() -> Result<()> {
+    let result = operations::invoke("learn", sketchy::demo::learning_request())?;
+    println!(
+        "140 synthetic days of orders · shadow only
+Learned a {}-day cycle from {} days. Compared {} policies.",
+        result["period"], result["training_ticks"], result["candidates"]["tested"]
+    );
+    if result["policy"].is_null() {
+        println!("No policy recommended. Reasons: {}", result["blockers"]);
+        return Ok(());
+    }
+    let policy: Policy = serde_json::from_value(result["policy"].clone())?;
+    let holdout = &result["holdout"];
+    println!(
+        "Final {} days · Known failures detected {} · Missed {} · Other incidents opened {}",
+        holdout["ticks"], holdout["matched"], holdout["missed"], holdout["unmatched_opens"]
+    );
+    for rule in &policy.rules {
+        let (change, unit) = match rule.signal {
+            sketchy::Signal::Shape => ("Share below $10 changes by", " percentage points"),
+            sketchy::Signal::Nulls => ("Missing prices rise by", " percentage points"),
+            sketchy::Signal::Volume => ("Order count changes by", "%"),
+            _ => continue,
+        };
+        println!("  {change} {:.3}{unit}", 100. * rule.threshold);
+    }
+    if policy.open_after == 1 {
+        println!("Open an incident on the first breach.");
+    } else {
+        println!(
+            "Open after {} consecutive breaches or one urgent breach.",
+            policy.open_after
+        );
+    }
+    println!("See --json for all synthetic trials and misses. No alerts sent or releases changed.");
+    Ok(())
+}
+
 fn replay(policy: Policy) -> Result<()> {
     let mut monitor = Monitor::new(policy)?;
     let mut empty = true;
@@ -195,6 +238,12 @@ async fn main() -> Result<()> {
             println!("sketchy {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        ["demo", "learn"] => learning_demo(),
+        ["demo", "learn", "--request"] => print_json(sketchy::demo::learning_request()),
+        ["demo", "learn", "--json"] => print_json(operations::invoke(
+            "learn",
+            sketchy::demo::learning_request(),
+        )?),
         ["demo"] => demo(),
         ["demo", "--json"] => print_json(sketchy::demo::demo()?),
         ["mcp"] => server::mcp().await,
@@ -252,6 +301,20 @@ async fn main() -> Result<()> {
         ["dbt-check", policy, target, code] => {
             let review = sketchy::dbt::load(policy.as_ref(), target.as_ref(), code.parse()?)?;
             decision(serde_json::to_value(review.run()?)?)
+        }
+        ["learn-csv", series, tick, column, file, options @ ..] if options.len() <= 1 => {
+            let options = options
+                .first()
+                .map(|p| json_file(p))
+                .transpose()?
+                .unwrap_or_else(|| json!({}));
+            print_json(sketchy::learn::learn_csv(
+                File::open(file)?,
+                series,
+                tick,
+                column,
+                options,
+            )?)
         }
         ["describe", column, file] => print_json(sketchy::describe(File::open(file)?, column)?),
         ["profile", path, tick, file] => {

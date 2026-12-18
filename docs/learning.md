@@ -1,0 +1,73 @@
+# Learn when a change deserves attention
+
+Give Sketchy counts from consecutive, finished windows. It looks for repeating patterns, measures everyday variation and proposes thresholds for one series. A window is one scheduled period, such as an hour or a day. One tick identifies that period.
+
+**Shadow only.** A recommendation lets you try a policy on later windows. It sends no messages, changes no publishing rules and never relaxes business requirements such as zero duplicate keys.
+
+## Try 140 days of orders
+
+Run these commands from the repository root with Rust and jq.
+
+```sh
+cargo build --locked --release
+sk=./target/release/sketchy
+"$sk" demo learn
+work=$(mktemp -d)
+"$sk" demo learn --request > "$work/history.json"
+"$sk" call learn < "$work/history.json" > "$work/fit.json"
+jq '{status, period, budget, blockers, evidence_limits, rules: .policy.rules}' "$work/fit.json"
+```
+
+The demo includes two known missing-price failures. Sketchy finds the seven-day pattern, learns from 70 days and tunes against the next 35. On the last 35 days it catches the second failure and opens no unrelated incident. A single known failure gives little evidence about future misses.
+
+Try removing the evidence for the second failure by making day 118 look ordinary. Keep its label so the evaluator knows a real failure went undetected.
+
+```sh
+jq '.history[118] = .history[111]' "$work/history.json" |
+  "$sk" call learn | jq '{status, blockers, missed: .holdout.missed, policy}'
+```
+
+Expect `abstain`, one missed event and a null policy. The final test can veto a choice. Sketchy never uses that result to pick another candidate.
+
+## Score the next day
+
+Continue with the original fit. On day 140, 300 of 1,200 orders have no price.
+
+```sh
+jq -e 'select(.status == "shadow") | {policy, reference,
+  windows: [{series: .policy.series, layout: .policy.layout, tick: 140,
+    complete: true, bins: [600, 300], nulls: 300, invalid: 0}]}' \
+  "$work/fit.json" > "$work/day.json"
+"$sk" call shadow < "$work/day.json" > "$work/scored.json"
+jq '{openings, incident, signals: .decisions[0].signals}' "$work/scored.json"
+```
+
+Expect one incident. Save `next_reference` as the next call’s `reference`, with the same policy. It carries the frozen counts, last tick and detection state. Submit consecutive ticks. Represent a missing window with `complete: false` and a correctly sized count vector. The digest catches accidental mix-ups. Store checkpoints securely and atomically in your job.
+
+After a human has reviewed the **entire** batch, replay it from its original checkpoint with the known incident intervals.
+
+```sh
+jq '.feedback = {incidents: [{first: 140, last: 140, signal: "nulls"}]}' "$work/day.json" |
+  "$sk" call shadow | jq .review
+```
+
+Expect one match. The review covers just this batch. `full_budget_span` is false because one day cannot test a 30-day budget. Feedback leaves decisions unchanged. To revise the policy, run `learn` again with reviewed history and test on fresh data. Keep the previous model until you approve a replacement.
+
+## Use your own data
+
+- **Numeric CSV** — Run `"$sk" learn-csv orders.price day price orders.csv`. Use a header and sort by consecutive unsigned integer days. Each row is one order. The command picks quantile boundaries from the first half only. An optional final JSON file supplies settings such as `{"budget_ticks":24,"max_false_opens":1}`. Limits are one million rows and 64 MiB.
+- **Warehouse** — Use [sql_history](api.md#warehouse-history) for a grouped query. The decoded counts go directly into `learn`.
+- **Stream or existing profiles** — Preserve a single series and layout. Supply `history` with one object per tick containing `tick`, `bins`, `nulls` and `invalid`. Omitting every tick numbers them from zero. Inspect `"$sk" tools learn` for the schema.
+
+Use 48–2,048 windows and at most 100,000 histogram cells. Keep the first half trustworthy and representative. Each training window needs 100 rows by default, including 100 valid values for shape or tail. Provide more history for long cycles. Daily data needs at least 84 days to discover a weekly pattern.
+
+## How the choice works
+
+1. **Find a cycle.** Sketchy tests periods up to 168 ticks with at least six cycles in the first half. A repeating pattern must halve prediction error for a signal in both validation blocks. Otherwise it uses one baseline. Set `period` to override discovery.
+2. **Estimate noise.** It pools complete cycles from the first half by seasonal position. It compares each training window with its peers, excluding itself. These differences and the tuning background estimate a typical change and its spread per signal. The baseline stays fixed.
+3. **Compare rules.** Sketchy tries thresholds together and then refines each signal. It tests opening after one, two or three breaches, with an urgent override for large spikes. Two clear windows close an incident. It ranks eligible policies by labeled misses and then cost, including delays, time in a false incident and sensitivity to injected faults.
+4. **Check later data.** The last quarter uses fresh windows and different fault sizes. Inspect `holdout.synthetic` for misses by signal, size and duration. A simulated failure earns credit only for a fresh opening caused by that signal while the original path stays quiet through detection. Skipped means the change could not be represented.
+
+The example defaults allow two unmatched openings per rolling 30 ticks and zero missed labeled incidents. A miss costs 50, an unmatched opening 1, and each tick of delay or false activity 0.25. The learner also declines policies that stay active for over 10% of background time, lack enough evidence, or miss over 20% of the largest testable injected shifts for any signal. These are experimental safeguards.
+
+Omit `incidents` for unreviewed history. Sketchy then charges all openings to the budget and cannot estimate real misses. If you provide intervals, review all remaining ticks as clean. Intervals must be ordered, disjoint, outside the trusted half and entirely within tuning or the final test. The budget applies to one series. Many series can still overwhelm one team. Check [routing costs](../examples/README.md#decide-when-to-interrupt-someone) separately before connecting delivery.

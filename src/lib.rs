@@ -14,6 +14,7 @@ pub mod gradual;
 pub mod joint;
 #[cfg(feature = "history")]
 pub mod journal;
+pub mod learn;
 pub mod mix;
 mod monitor;
 mod observation;

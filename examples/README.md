@@ -7,6 +7,8 @@ cargo build --locked --release
 sk=./target/release/sketchy
 ```
 
+To start without hand-picked thresholds, run `"$sk" demo learn`. The [learning walkthrough](../docs/learning.md) shows how to score new windows and review missed failures.
+
 ## Try all three verdicts
 
 The [orders draft](wap/audit.json) requires zero mismatched units. Change just the evidence for that check. Each command prints a decision without modifying the file.

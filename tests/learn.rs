@@ -1,0 +1,200 @@
+use serde_json::{Value, json};
+use sketchy::{demo::learning_request, operations::invoke};
+
+fn steady() -> Value {
+    json!({
+        "series":"orders", "layout":{"column":"price","cuts":[5]},
+        "signals":["nulls"],"history":vec![json!({"bins":[700,300],"nulls":0,"invalid":0}); 140]
+    })
+}
+
+fn learn(request: Value) -> Value {
+    invoke("learn", request).unwrap()
+}
+
+fn spike(request: &mut Value, tick: usize, n: u64) {
+    request["history"][tick] = json!({"bins":[700-n,300],"nulls":n,"invalid":0});
+}
+
+#[test]
+fn learns_without_supplied_policies_and_resumes_after_holdout() {
+    let mut request = learning_request();
+    let fit = learn(request.clone());
+    assert_eq!(fit["period"], 7);
+    assert_eq!(fit["training_ticks"], 70);
+    assert_eq!(fit["tuning"]["matched"], 1);
+    assert_eq!(fit["holdout"]["matched"], 1);
+    assert_eq!(fit["holdout"]["unmatched_opens"], 0);
+    assert_eq!(fit["history_reviewed"], true);
+    assert_eq!(fit["shadow_only"], true);
+    assert_eq!(fit["status"], "shadow");
+    assert_eq!(fit, learn(request.clone()));
+    request["history"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"bins":[700,300],"nulls":200,"invalid":0}));
+    let windows = request["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(tick, w)| {
+            let mut w = w.clone();
+            w["series"] = request["series"].clone();
+            w["layout"] = request["layout"].clone();
+            w["tick"] = json!(tick);
+            w["complete"] = json!(true);
+            w
+        })
+        .collect::<Vec<_>>();
+    let replay = invoke("replay", json!({"policy":fit["policy"],"windows":windows})).unwrap();
+    let shadow = invoke(
+        "shadow",
+        json!({"policy":fit["policy"],"reference":fit["reference"],"windows":[windows[140]]}),
+    )
+    .unwrap();
+    assert_eq!(shadow["decisions"][0], replay["decisions"][140]);
+    assert_eq!(shadow["openings"], 1);
+    assert_eq!(shadow["next_reference"]["through_tick"], 140);
+    assert_eq!(shadow["next_reference"]["slots"], fit["reference"]["slots"]);
+}
+
+#[test]
+fn later_data_may_veto_the_winner_but_cannot_choose_one() {
+    let mut a = steady();
+    a["max_false_opens"] = json!(0);
+    let clean = learn(a.clone());
+    assert_eq!(clean["status"], "shadow");
+    assert_eq!(clean["history_reviewed"], false);
+    spike(&mut a, 110, 300);
+    let rejected = learn(a.clone());
+    for key in ["noise", "season_discovery", "tuning", "candidates"] {
+        assert_eq!(clean[key], rejected[key]);
+    }
+    assert_eq!(rejected["holdout"]["unmatched_opens"], 1);
+    assert_eq!(rejected["status"], "abstain");
+    assert!(rejected["policy"].is_null() && rejected["reference"].is_null());
+    a["incidents"] = json!([{"first":110,"last":110,"signal":"nulls"}]);
+    let reviewed = learn(a);
+    assert_eq!(clean["policy"], reviewed["policy"]);
+    assert_eq!(reviewed["holdout"]["matched"], 1);
+}
+
+#[test]
+fn budget_and_detector_state_continue_across_split_boundaries() {
+    let mut a = steady();
+    a["max_false_opens"] = json!(1);
+    spike(&mut a, 101, 200);
+    spike(&mut a, 108, 200);
+    let report = learn(a);
+    assert_eq!(report["tuning"]["unmatched_opens"], 1);
+    assert_eq!(report["holdout"]["unmatched_opens"], 1);
+    assert_eq!(report["holdout"]["peak_unmatched_opens"], 2);
+    assert_eq!(report["status"], "abstain");
+    let mut a = steady();
+    spike(&mut a, 139, 200);
+    let fit = learn(a);
+    let w = json!({"series":"orders","layout":fit["policy"]["layout"],"tick":140,"complete":true,"bins":[500,300],"nulls":200,"invalid":0});
+    let result = invoke(
+        "shadow",
+        json!({"policy":fit["policy"],"reference":fit["reference"],"windows":[w]}),
+    )
+    .unwrap();
+    assert_eq!(result["incident"], true);
+    assert_eq!(result["openings"], 0);
+}
+
+#[test]
+fn missed_labels_and_insufficient_support_cannot_earn_hits() {
+    let mut a = steady();
+    a["incidents"] = json!([{"first":121,"last":121,"signal":"nulls"}]);
+    let missed = learn(a.clone());
+    assert_eq!(missed["status"], "abstain");
+    assert_eq!(missed["holdout"]["missed"], 1);
+    a["signals"] = json!(["shape", "nulls"]);
+    a["history"][121] = json!({"bins":[0,0],"nulls":1000,"invalid":0});
+    let caught = learn(a.clone());
+    assert_eq!(caught["holdout"]["matched"], 1);
+    assert_eq!(caught["holdout"]["unsupported_ticks"], 1);
+    a["incidents"][0]["signal"] = json!("shape");
+    assert_eq!(learn(a)["holdout"]["missed"], 1);
+}
+
+#[test]
+fn no_seasonal_leakage_at_fractional_cycles() {
+    let mut a = steady();
+    a["period"] = json!(7);
+    a["history"].as_array_mut().unwrap().truncate(100);
+    a["history"][50]["nulls"] = json!(200);
+    a["incidents"] = json!([{"first":50,"last":50}]);
+    let result = learn(a);
+    assert_eq!(result["training_ticks"], 49);
+    assert_eq!(result["tuning"]["matched"], 1);
+    assert!(
+        result["reference"]["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["nulls"] == 0)
+    );
+}
+
+#[test]
+fn rejects_ambiguous_history_instead_of_silently_changing_scope() {
+    for (key, value) in [
+        ("signals", json!(["shape", "shape"])),
+        ("period", json!(12)),
+        ("budget_ticks", json!(0)),
+        ("incidents", json!([{"first":40,"last":43}])),
+        ("incidents", json!([{"first":104,"last":105}])),
+        (
+            "incidents",
+            json!([{"first":80,"last":80,"signal":"volume"}]),
+        ),
+        ("history", json!([])),
+        ("max_false_open", json!(1)),
+    ] {
+        let mut a = steady();
+        a[key] = value;
+        assert!(invoke("learn", a).is_err(), "{key}");
+    }
+    for (key, value) in [
+        ("complete", json!(false)),
+        ("tick", json!(500)),
+        ("bins", json!([1])),
+        ("bins", json!([u64::MAX, 1])),
+    ] {
+        let mut a = steady();
+        a["history"][2][key] = value;
+        assert!(invoke("learn", a).is_err());
+    }
+}
+
+#[test]
+fn later_feedback_scores_real_openings_without_changing_detection() {
+    let fit = learn(steady());
+    let windows=(140..175).map(|tick| {
+        let count=if tick == 142 || tick == 154 { 250 } else { 0 };
+        json!({"series":"orders","layout":fit["policy"]["layout"],"tick":tick,"complete":tick!=163,
+            "bins":[700-count,300],"nulls":count,"invalid":0})
+    }).collect::<Vec<_>>();
+    let mut args = json!({"policy":fit["policy"],"reference":fit["reference"],"windows":windows});
+    let original = invoke("shadow", args.clone()).unwrap();
+    assert!(original.get("review").is_none());
+    args["feedback"] = json!({"incidents":[{"first":142,"last":142,"signal":"nulls"},
+        {"first":163,"last":163,"signal":"nulls"}],"max_false_opens":0});
+    let reviewed = invoke("shadow", args.clone()).unwrap();
+    assert_eq!(original["decisions"], reviewed["decisions"]);
+    assert_eq!(original["next_reference"], reviewed["next_reference"]);
+    let score = &reviewed["review"];
+    assert_eq!(score["matched"], 1);
+    assert_eq!(score["missed"], 1);
+    assert_eq!(score["unmatched_opens"], 1);
+    assert_eq!(score["unsupported_ticks"], 1);
+    assert_eq!(
+        score["blockers"],
+        json!(["interruption_budget_exceeded", "miss_budget_exceeded"])
+    );
+    args["feedback"]["incidents"][0]["first"] = json!(139);
+    assert!(invoke("shadow", args).is_err());
+}

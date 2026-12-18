@@ -99,6 +99,10 @@ macro_rules! operations {
 }
 
 operations! {
+    "learn": crate::learn::Learn =>
+        "Learn seasonal thresholds from trusted count history and a budget, then challenge the frozen choice on later windows. Shadow use only. Check status and blockers.",
+    "shadow": crate::learn::Shadow =>
+        "Score subsequent windows with a learned policy and its exact frozen reference. Read only. Include every tick after reference.through_tick.",
     "release_observation": crate::observation::ReleaseObservation =>
         "Check a single-output audit against scheduled and visible release identities. Return one routing observation. No publication, writes or messages.",
     "route_backtest": crate::attention::Backtest =>
@@ -131,6 +135,8 @@ operations! {
         "Replay a chronological series against frozen seasonal references. No notifications are sent.",
     "sql_batch": Batch =>
         "Generate one aggregate statement for several series on the same relation and tick. Optionally validate a returned count vector in policy order.",
+    "sql_history": crate::sql::HistoryPlan =>
+        "Generate a grouped query for consecutive ticks without a policy. Decode complete ordered results for learn. No database execution.",
     "sql_plan": Query =>
         "Generate read-only aggregate SQL for a single tick. Does not execute a query.",
     "decode": Decode =>

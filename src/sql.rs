@@ -1,9 +1,10 @@
 //! Read-only aggregate SQL. The caller executes it under its own identity and
 //! verifies window finality. No SQL fragments or credentials are accepted.
-use crate::{Counts, Policy, Window};
-use anyhow::{Result, ensure};
+use crate::{Counts, Layout, Policy, Window};
+use anyhow::{Result, bail, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::fmt::Write;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -117,15 +118,14 @@ impl Dialect {
 }
 
 impl Plan {
-    fn source(&self, policy: &Policy, tick: u64) -> Result<String> {
-        policy.validate()?;
+    fn source(&self, layout: &Layout, tick: u64) -> Result<String> {
         ensure!(tick <= i64::MAX as u64, "tick exceeds SQL BIGINT");
-        check_name(&policy.layout.column, false)?;
+        check_name(&layout.column, false)?;
         check_name(&self.tick_column, false)?;
         // Keep statement size bounded even when clients submit large dictionaries.
         ensure!(
-            policy.layout.levels.iter().all(|s| s.len() <= 1024)
-                && policy.layout.levels.iter().map(String::len).sum::<usize>() <= 65536,
+            layout.levels.iter().all(|s| s.len() <= 1024)
+                && layout.levels.iter().map(String::len).sum::<usize>() <= 65536,
             "SQL level dictionary exceeds 1024 bytes per level or 64 KiB in total"
         );
         let parts: Vec<_> = self.relation.splitn(4, '.').collect();
@@ -179,7 +179,8 @@ impl Plan {
         );
         let mut series = std::collections::HashSet::new();
         let mut sql = String::from("SELECT COUNT(*) AS sk_total");
-        let source = self.source(&policies[0], tick)?;
+        policies[0].validate()?;
+        let source = self.source(&policies[0].layout, tick)?;
         if self.dialect == Dialect::Postgres
             && policies.len() == 1
             && policies[0].layout.cuts.len() >= 15
@@ -189,7 +190,8 @@ impl Plan {
         let mut width = 1;
         for (i, policy) in policies.iter().enumerate() {
             if i > 0 {
-                self.source(policy, tick)?;
+                policy.validate()?;
+                self.source(&policy.layout, tick)?;
             }
             ensure!(series.insert(&policy.series), "duplicate series");
             width += 2 + policy.layout.width();
@@ -199,7 +201,7 @@ impl Plan {
             } else {
                 format!("sk{i}")
             };
-            self.append_counts(&mut sql, policy, &prefix)?;
+            self.append_counts(&mut sql, &policy.layout, &prefix)?;
             ensure!(sql.len() <= 512 * 1024, "query exceeds 512 KiB");
         }
         write!(
@@ -259,8 +261,7 @@ FROM (
         Ok(sql)
     }
 
-    fn append_counts(&self, sql: &mut String, policy: &Policy, prefix: &str) -> Result<()> {
-        let layout = &policy.layout;
+    fn append_counts(&self, sql: &mut String, layout: &Layout, prefix: &str) -> Result<()> {
         let x = self.dialect.quote(&layout.column);
         let predicates = if layout.cuts.is_empty() {
             self.dialect.categories(&x, &layout.levels)
@@ -313,13 +314,24 @@ FROM (
     /// Decode one finalized aggregate. The executor must match the exact plan,
     /// policy, tick and source revision and confirm completeness before calling.
     pub fn decode(&self, policy: &Policy, tick: u64, row: &[u64]) -> Result<Window> {
-        self.source(policy, tick)?;
+        policy.validate()?;
+        self.source(&policy.layout, tick)?;
+        Ok(Window {
+            series: policy.series.clone(),
+            layout: policy.layout.clone(),
+            tick,
+            complete: true,
+            counts: self.decode_counts(&policy.layout, row)?,
+        })
+    }
+
+    fn decode_counts(&self, layout: &Layout, row: &[u64]) -> Result<Counts> {
         ensure!(
-            row.len() == 3 + policy.layout.width(),
+            row.len() == 3 + layout.width(),
             "unexpected SQL result width"
         );
         ensure!(
-            row[2] == 0 || (!policy.layout.cuts.is_empty() && self.dialect != Dialect::MySql),
+            row[2] == 0 || (!layout.cuts.is_empty() && self.dialect != Dialect::MySql),
             "this SQL plan cannot produce nonzero invalid counts"
         );
         let counts = Counts {
@@ -327,17 +339,89 @@ FROM (
             nulls: row[1],
             invalid: row[2],
         };
-        counts.validate(&policy.layout)?;
+        counts.validate(layout)?;
         ensure!(
             counts.rows() == row[0],
             "SQL row count disagrees with profile"
         );
-        Ok(Window {
-            series: policy.series.clone(),
-            layout: policy.layout.clone(),
-            tick,
-            complete: true,
-            counts,
-        })
+        Ok(counts)
+    }
+}
+
+/// Collect an inclusive range of scheduled profiles before choosing thresholds.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryPlan {
+    pub plan: Plan,
+    pub series: String,
+    pub layout: Layout,
+    pub first: u64,
+    pub last: u64,
+    /// One ordered row per tick, containing tick, total, nulls, invalid and bins.
+    pub rows: Option<Vec<Vec<u64>>>,
+    /// Confirm finality and source identity independently before decoding.
+    pub complete: Option<bool>,
+    /// Echo the ID from the generated query.
+    pub plan_id: Option<String>,
+}
+
+impl HistoryPlan {
+    pub fn run(self) -> Result<Value> {
+        let Self {
+            plan,
+            series,
+            layout,
+            first,
+            last,
+            rows,
+            complete,
+            plan_id,
+        } = self;
+        layout.validate()?;
+        ensure!(!series.trim().is_empty(), "empty series");
+        let source = plan.source(&layout, last)?;
+        ensure!(
+            first <= last && (48..=2048).contains(&(last - first + 1)),
+            "expected 48..2048 consecutive ticks"
+        );
+        let n = (last - first + 1) as usize;
+        ensure!(
+            n * layout.width() <= 100_000,
+            "history exceeds 100000 histogram cells"
+        );
+        ensure!(
+            4 + layout.width() <= 1000,
+            "query exceeds 1000 result columns"
+        );
+        // Qualify the tick so names such as sk_total cannot resolve to a result alias.
+        let tick = format!("src.{}", plan.dialect.quote(&plan.tick_column));
+        let mut sql = format!("SELECT {tick} AS sk_tick, COUNT(*) AS sk_total");
+        plan.append_counts(&mut sql, &layout, "sk")?;
+        write!(
+            sql,
+            "\nFROM {source} AS src\nWHERE {tick} BETWEEN {first} AND {last}\nGROUP BY {tick}\nORDER BY {tick}"
+        )?;
+        ensure!(sql.len() <= 512 * 1024, "query exceeds 512 KiB");
+        let id = crate::wap::digest(("sql-history-v1", &plan, &series, &layout, &sql))?;
+        let rows = match (rows, complete, plan_id) {
+            (None, None, None) => return Ok(json!({"sql": sql, "plan_id": id})),
+            (Some(rows), Some(true), Some(original)) => {
+                ensure!(id == original, "SQL history plan changed");
+                rows
+            }
+            _ => bail!("supply rows, complete=true and plan_id together"),
+        };
+        ensure!(rows.len() == n, "expected one row per scheduled tick");
+        let mut history = Vec::with_capacity(n);
+        for (tick, row) in (first..=last).zip(rows) {
+            ensure!(
+                row.first() == Some(&tick),
+                "expected tick {tick} in SQL history"
+            );
+            let c = plan.decode_counts(&layout, &row[1..])?;
+            ensure!(c.rows() > 0, "empty SQL group at tick {tick}");
+            history.push(json!({"tick":tick, "bins":c.bins, "nulls":c.nulls, "invalid":c.invalid}));
+        }
+        Ok(json!({"series":series, "layout":layout, "history":history}))
     }
 }

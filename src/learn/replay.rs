@@ -1,0 +1,443 @@
+//! Measure each real window and its counterfactuals once. Every candidate then
+//! runs the production streak rules on exactly the same data.
+use super::{Learn, inject::perturb};
+use crate::{
+    Counts, Policy, Signal, Window,
+    calibration::{Costs, Interval},
+    compare,
+    monitor::Streak,
+};
+use anyhow::Result;
+use serde::Serialize;
+use std::collections::VecDeque;
+
+pub(super) type Values = Vec<Option<f64>>;
+
+struct Trial {
+    rule: usize,
+    group: usize,
+    changed: Vec<Values>,
+}
+
+struct Row {
+    actual: Values,
+    trials: Vec<Trial>,
+    incident: Option<usize>,
+}
+
+pub(super) struct Block<'a> {
+    first: u64,
+    rows: Vec<Row>,
+    labels: &'a [Interval],
+    scenarios: Vec<Scenario>,
+}
+
+#[derive(Clone, Serialize)]
+struct Scenario {
+    signal: Signal,
+    change: f64,
+    duration: usize,
+    tested: usize,
+    skipped: usize,
+    missed: usize,
+    delay_ticks: usize,
+}
+
+// A replay tracks fresh, series-level openings. A rule joining an already
+// active episode cannot masquerade as a newly detected failure.
+#[derive(Clone, Default)]
+pub(super) struct State {
+    pub(super) streaks: Vec<Streak>,
+    rolling: Rolling,
+    active: bool,
+}
+
+#[derive(Clone, Default)]
+struct Rolling {
+    span: u64,
+    unmatched: VecDeque<u64>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Feedback {
+    /// Fully reviewed batch. Times outside these inclusive intervals count as clean.
+    incidents: Vec<Interval>,
+    #[serde(default = "super::budget_ticks")]
+    budget_ticks: u64,
+    #[serde(default = "super::max_false_opens")]
+    max_false_opens: usize,
+    #[serde(default)]
+    max_misses: usize,
+    #[serde(default = "super::costs")]
+    costs: Costs,
+}
+
+impl Feedback {
+    pub fn review(self, policy: &Policy, decisions: &[crate::Decision]) -> Result<Score> {
+        super::validate_budget(self.budget_ticks, self.costs)?;
+        let labels = &self.incidents;
+        anyhow::ensure!(
+            labels.iter().all(|l| l.first >= decisions[0].tick
+                && l.first <= l.last
+                && l.last <= decisions.last().unwrap().tick
+                && l.signal
+                    .is_none_or(|s| policy.rules.iter().any(|r| r.signal == s)))
+                && labels.windows(2).all(|pair| pair[0].last < pair[1].first),
+            "feedback requires ordered, disjoint incidents entirely within the scored batch"
+        );
+        let mut score = Score {
+            ticks: decisions.len(),
+            full_budget_span: decisions.len() as u64 >= self.budget_ticks,
+            missed: labels.len(),
+            ..Score::default()
+        };
+        let mut budget = Rolling {
+            span: self.budget_ticks,
+            ..Rolling::default()
+        };
+        for d in decisions {
+            let idx = labels.partition_point(|l| l.last < d.tick);
+            let label = labels.get(idx).filter(|l| l.first <= d.tick);
+            let attributable = label.and_then(|l| l.signal).is_none_or(|signal| {
+                d.signals
+                    .iter()
+                    .any(|s| s.signal == signal && s.transition == Some("opened"))
+            });
+            score.unsupported_ticks +=
+                usize::from(d.evidence.is_none() || d.signals.iter().any(|s| s.value.is_none()));
+            score.review_ticks += usize::from(d.status == "review");
+            score.record(
+                d.tick,
+                d.incident,
+                d.transition.as_deref() == Some("opened"),
+                label,
+                attributable,
+                &mut budget,
+            );
+        }
+        score.totals(self.max_false_opens, self.max_misses, self.costs);
+        Ok(score)
+    }
+}
+
+impl State {
+    fn step(&mut self, policy: &Policy, values: &[Option<f64>]) -> u8 {
+        self.streaks.resize_with(values.len(), Streak::default);
+        let before = self.active;
+        self.active = false;
+        let mut opened = 0;
+        for (i, (rule, &value)) in policy.rules.iter().zip(values).enumerate() {
+            let reading = self.streaks[i].update(policy, rule, value);
+            self.active |= reading.active;
+            if reading.transition == Some("opened") {
+                opened |= 1 << i;
+            }
+        }
+        if before { 0 } else { opened }
+    }
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Score {
+    ticks: usize,
+    matched: usize,
+    pub missed: usize,
+    delay_ticks: u64,
+    unmatched_opens: usize,
+    peak_unmatched_opens: usize,
+    background_active_ticks: usize,
+    background_ticks: usize,
+    unsupported_ticks: usize,
+    full_budget_span: bool,
+    review_ticks: usize,
+    pub cost: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_penalty: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    synthetic: Vec<Scenario>,
+    #[serde(skip)]
+    matched_at: Option<u64>,
+    pub blockers: Vec<&'static str>,
+}
+
+impl Score {
+    fn record(
+        &mut self,
+        tick: u64,
+        active: bool,
+        opened: bool,
+        label: Option<&Interval>,
+        attributable: bool,
+        budget: &mut Rolling,
+    ) {
+        if label.is_none() {
+            self.background_ticks += 1;
+            self.background_active_ticks += usize::from(active);
+        }
+        if opened {
+            if let Some(l) = label
+                && attributable
+                && self.matched_at != Some(l.first)
+            {
+                self.matched += 1;
+                self.missed -= 1;
+                self.delay_ticks += tick - l.first;
+                self.matched_at = Some(l.first);
+            } else {
+                self.unmatched_opens += 1;
+                budget.unmatched.push_back(tick);
+            }
+        }
+        while budget
+            .unmatched
+            .front()
+            .is_some_and(|&t| tick - t >= budget.span)
+        {
+            budget.unmatched.pop_front();
+        }
+        self.peak_unmatched_opens = self.peak_unmatched_opens.max(budget.unmatched.len());
+    }
+
+    fn totals(&mut self, max_opens: usize, max_misses: usize, c: Costs) {
+        if self.peak_unmatched_opens > max_opens {
+            self.blockers.push("interruption_budget_exceeded");
+        }
+        if self.missed > max_misses {
+            self.blockers.push("miss_budget_exceeded");
+        }
+        self.cost = c.miss * self.missed as f64
+            + c.false_open * self.unmatched_opens as f64
+            + c.late_tick * self.delay_ticks as f64
+            + c.false_active_tick * self.background_active_ticks as f64;
+    }
+
+    // Replay held-out training residuals to avoid rewarding thresholds that
+    // were quiet only by luck in a short tuning block. Never carry this state.
+    pub fn penalize_background(&mut self, request: &Learn, policy: &Policy, rows: &[Values]) {
+        let mut state = State::default();
+        let mut cost = 0.;
+        for row in rows {
+            if state.step(policy, row) != 0 {
+                cost += request.costs.false_open;
+            }
+            if state.active {
+                cost += request.costs.false_active_tick;
+            }
+        }
+        let penalty = cost * self.ticks as f64 / rows.len() as f64;
+        self.cost += penalty;
+        self.reference_penalty = Some(penalty);
+    }
+
+    pub fn eligible(&self) -> bool {
+        self.blockers.is_empty()
+    }
+}
+
+impl<'a> Block<'a> {
+    pub fn new(
+        p: &Policy,
+        slots: &[Counts],
+        windows: &[Window],
+        labels: &'a [Interval],
+        held_out: bool,
+    ) -> Result<Self> {
+        let first = windows[0].tick;
+        let measure = |w: &Window| -> Result<Values> {
+            let base = &slots[(w.tick % p.period) as usize];
+            let e = compare(&p.layout, base, p.train, &w.counts)?;
+            Ok(p.rules
+                .iter()
+                .map(|r| r.signal.measure(&e, p.min_rows))
+                .collect())
+        };
+        let mut rows = windows
+            .iter()
+            .map(|w| {
+                Ok(Row {
+                    actual: measure(w)?,
+                    trials: vec![],
+                    incident: labels
+                        .iter()
+                        .position(|l| l.first <= w.tick && w.tick <= l.last),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut scenarios = vec![];
+        for (rule_index, rule) in p.rules.iter().enumerate() {
+            let signal = rule.signal;
+            // Test different magnitudes and start positions on the later block.
+            let shifts = match (signal, held_out) {
+                (Signal::Volume, false) => [0.10, 0.25, 0.60],
+                (Signal::Volume, true) => [0.12, 0.30, 0.65],
+                (_, false) => [0.02, 0.05, 0.20],
+                (_, true) => [0.03, 0.08, 0.25],
+            };
+            // Hold size fixed for a brief versus persistent fault. Persistence
+            // rules alone can otherwise look good while missing all short spikes.
+            for (change, duration) in [
+                (shifts[0], 1),
+                (shifts[0], 3),
+                (shifts[1], 2),
+                (shifts[2], 1),
+            ] {
+                let mut scenario = Scenario {
+                    signal,
+                    change,
+                    duration,
+                    tested: 0,
+                    skipped: 0,
+                    missed: 0,
+                    delay_ticks: 0,
+                };
+                let starts = rows
+                    .windows(duration)
+                    .enumerate()
+                    .filter(|(_, slice)| slice.iter().all(|r| r.incident.is_none()))
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>();
+                let n = starts.len().min(12);
+                for k in 0..n {
+                    let i = starts[(2 * k + usize::from(held_out)) * starts.len() / (2 * n)];
+                    let reverse = (k % 2 == 0) ^ held_out;
+                    let Some(fault) = windows[i..i + duration]
+                        .iter()
+                        .map(|w| perturb(w, signal, change, reverse))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        scenario.skipped += 1;
+                        continue;
+                    };
+                    rows[i].trials.push(Trial {
+                        rule: rule_index,
+                        group: scenarios.len(),
+                        changed: fault.iter().map(measure).collect::<Result<_>>()?,
+                    });
+                    scenario.tested += 1;
+                }
+                scenarios.push(scenario);
+            }
+        }
+        Ok(Self {
+            first,
+            rows,
+            labels,
+            scenarios,
+        })
+    }
+
+    pub fn background(&self, i: usize) -> Vec<f64> {
+        self.rows
+            .iter()
+            .filter(|r| r.incident.is_none())
+            .filter_map(|r| r.actual[i])
+            .collect()
+    }
+
+    pub fn score(&self, request: &Learn, policy: &Policy, state: &mut State) -> Score {
+        let mut score = Score {
+            ticks: self.rows.len(),
+            full_budget_span: self.rows.len() as u64 >= request.budget_ticks,
+            missed: self.labels.len(),
+            synthetic: self.scenarios.clone(),
+            ..Score::default()
+        };
+        state.rolling.span = request.budget_ticks;
+        for (i, row) in self.rows.iter().enumerate() {
+            let tick = self.first + i as u64;
+            for trial in &row.trials {
+                let scenario = &mut score.synthetic[trial.group];
+                let mut clean = state.clone();
+                let mut fault = state.clone();
+                let mut delay = None;
+                for (j, values) in trial.changed.iter().enumerate() {
+                    let natural = clean.step(policy, &self.rows[i + j].actual);
+                    let injected = fault.step(policy, values);
+                    if natural != 0 || injected != 0 {
+                        if natural == 0 && injected & (1 << trial.rule) != 0 {
+                            delay = Some(j);
+                        }
+                        break;
+                    }
+                }
+                if let Some(d) = delay {
+                    scenario.delay_ticks += d;
+                } else {
+                    scenario.missed += 1;
+                }
+            }
+            score.unsupported_ticks += usize::from(row.actual.contains(&None));
+            let opened = state.step(policy, &row.actual);
+            score.review_ticks += usize::from(state.streaks.iter().any(Streak::breached));
+            let label = row.incident.map(|idx| &self.labels[idx]);
+            let attributable = label.and_then(|l| l.signal).is_none_or(|signal| {
+                policy
+                    .rules
+                    .iter()
+                    .enumerate()
+                    .any(|(j, r)| r.signal == signal && opened & (1 << j) != 0)
+            });
+            score.record(
+                tick,
+                state.active,
+                opened != 0,
+                label,
+                attributable,
+                &mut state.rolling,
+            );
+        }
+        score.totals(request.max_false_opens, request.max_misses, request.costs);
+        if score.background_ticks < 8 {
+            score.blockers.push("too_little_background");
+        }
+        if policy.rules.iter().enumerate().any(|(idx, _)| {
+            self.rows
+                .iter()
+                .filter(|r| r.incident.is_none() && r.actual[idx].is_some())
+                .count()
+                < 8
+        }) {
+            score.blockers.push("insufficient_signal_coverage");
+        }
+        if score.background_active_ticks * 10 > score.background_ticks {
+            score
+                .blockers
+                .push("incident_active_over_ten_percent_of_background");
+        }
+        // Each signal needs a working challenge. Expose skipped and missed
+        // trials separately. Synthetic recall is never a production estimate.
+        for group in score.synthetic.chunk_by(|a, b| a.signal == b.signal) {
+            if group.iter().all(|s| s.tested == 0) {
+                score.blockers.push("untestable_signal");
+                break;
+            }
+            if group
+                .iter()
+                .rev()
+                .find(|s| s.tested > 0)
+                .is_some_and(|s| s.missed * 5 > s.tested)
+            {
+                score
+                    .blockers
+                    .push("missed_over_twenty_percent_of_largest_testable_shifts");
+                break;
+            }
+        }
+        let c = request.costs;
+        let trials = score
+            .synthetic
+            .iter()
+            .map(|s| s.tested)
+            .sum::<usize>()
+            .max(1);
+        let synthetic_cost = score
+            .synthetic
+            .iter()
+            .map(|s| c.miss * s.missed as f64 + c.late_tick * s.delay_ticks as f64)
+            .sum::<f64>()
+            / trials as f64;
+        score.cost += synthetic_cost;
+        score
+    }
+}

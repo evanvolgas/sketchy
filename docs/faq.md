@@ -2,6 +2,10 @@
 
 [Overview](../README.md) · [Runnable examples](../examples/README.md) · [MCP and HTTP](api.md)
 
+## Do I have to set thresholds?
+
+You can use [learn](learning.md) to propose them. Sketchy estimates normal variation, looks for repeating cycles and tries different thresholds against history and synthetic failures. You choose which failures matter and how many distractions you can afford. The result runs in shadow mode. Its baseline stays fixed until you refit. You can also supply a manual policy or use `calibrate` to compare your own candidates.
+
 ## Does drift mean the data is wrong?
 
 A sale can shift the entire price distribution. Two swapped prices can leave it unchanged. Compare equivalent periods, such as Mondays with previous Mondays, and check business rules separately. When an amount must be correct for each order, reconcile by key against an independent source. If both sources inherit the same error, that check can miss it too.
