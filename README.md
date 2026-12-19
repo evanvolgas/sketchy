@@ -8,6 +8,7 @@
 <p align="center"><strong>Catch bad data before readers see it.</strong></p>
 
 <p align="center">
+  <a href="https://raw.githubusercontent.com/evanvolgas/sketchy/main/assets/sketchy-demo.mp4">Watch the 63-second demo</a> ·
   <a href="#try-it">Quickstart</a> ·
   <a href="docs/learning.md">Learn thresholds</a> ·
   <a href="examples/README.md">Examples</a> ·
@@ -20,6 +21,8 @@ Sketchy checks a draft table before your pipeline publishes it. It compares dist
 **Experimental.** Start in shadow mode. Log what Sketchy would have blocked and who it would have interrupted. Your pipeline controls publication and alert delivery.
 
 ## Try it
+
+The [video walkthrough](assets/sketchy-demo.mp4) shows how Sketchy catches two swapped prices, learns a weekly pattern and stops a release when the rules change. It uses synthetic data and on-screen captions.
 
 From the repository root with stable Rust and a C toolchain, run the offline demo.
 
