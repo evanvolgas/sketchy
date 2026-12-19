@@ -2,7 +2,16 @@
 
 Give Sketchy counts from consecutive, finished windows. It looks for repeating patterns, measures everyday variation and proposes thresholds for one series. A window is one scheduled period, such as an hour or a day. One tick identifies that period.
 
+If you only have two exports, [compare them directly](../examples/README.md#compare-your-own-files). For a first fit, start with at least 48 consecutive windows. Use at least 84 daily windows if you want Sketchy to discover a weekly cycle.
+
 **Shadow only.** A recommendation lets you try a policy on later windows. It sends no messages, changes no publishing rules and never relaxes business requirements such as zero duplicate keys.
+
+| Question | What to read in the result |
+|---|---|
+| Did it find a repeating pattern? | `period` is the number of windows in a cycle. For daily data, 7 means a week. |
+| Can I try the rules? | `status: shadow` gives you a policy and reference. For `abstain`, read `blockers`. |
+| Would I have missed something? | `holdout.missed` counts missed known failures in the final test. `holdout.synthetic` reports injected failures separately. |
+| How much attention would this cost? | Check both `unmatched_opens` and `background_active_ticks` in `holdout`. A single opening can keep a team busy for days. |
 
 ## Try 140 days of orders
 

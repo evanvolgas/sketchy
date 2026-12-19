@@ -2,6 +2,22 @@
 
 [Overview](../README.md) · [Runnable examples](../examples/README.md) · [MCP and HTTP](api.md)
 
+## What do I give Sketchy, and what comes back?
+
+- With **two CSVs**, pick a column and meaningful boundaries. [Compare](../examples/README.md#compare-your-own-files) returns counts and the largest shift. It gives no publication verdict.
+- With **many completed batches**, [learn](learning.md) can suggest rules and a historical baseline. Score the next batch to see which signals crossed their limits.
+- With **a draft to publish**, supply its identity, expected counts, rules and measured results. [Audit](how-it-works.md) returns a verdict and explains it.
+
+These are separate jobs. You can use any of them on its own.
+
+## Where do the check results come from?
+
+A collector or your pipeline measures them. For example, your job might count payments pointing to missing orders. If it sends a count of zero, Sketchy evaluates zero. It cannot tell whether the query covered every payment. [See the actual query and the consequence of leaving the result out](how-it-works.md#why-the-release-is-rejected).
+
+## What does Sketchy do with a warning?
+
+A warning can accompany a pass. For example, the orders policy treats a 16-point price shift as worth reviewing. With `hold_on_review: true`, that same breach would hold the draft. Confirmed violations take priority over holds. A notification requires a separate decision about urgency and reader impact.
+
 ## Do I have to set thresholds?
 
 You can use [learn](learning.md) to propose them. Sketchy estimates normal variation, looks for repeating cycles and tries different thresholds against history and synthetic failures. You choose which failures matter and how many distractions you can afford. The result runs in shadow mode. Its baseline stays fixed until you refit. You can also supply a manual policy or use `calibrate` to compare your own candidates.

@@ -1,46 +1,67 @@
 # Using Sketchy from an agent or a local job
 
-Build with `cargo build --locked --release`. The CLI, MCP and HTTP share [one catalog](../src/operations.rs). For example, the contents of [audit.json](../examples/wap/audit.json) are the entire input for each of these calls.
+There are two ways to ask about a release. **Submit a request** when your job has just collected the measurements. **Read a fixed release** when an agent should explain a decision without supplying or changing the evidence.
+
+Build with `cargo build --locked --release`. Run the commands from the repository root.
+
+## Submit a request
+
+Use the [same orders and payments example as the README](how-it-works.md). The entire body is the JSON object in [release.json](../examples/wap/release.json). The file name stays on your machine.
 
 | Interface | How to run the audit |
 |---|---|
-| CLI | `target/release/sketchy call audit < examples/wap/audit.json` |
-| MCP | Call `audit` with the JSON object as its arguments |
-| HTTP | POST the same object to `/v1/audit` as `application/json` |
+| CLI | `target/release/sketchy call audit_release < examples/wap/release.json` |
+| MCP | Call `audit_release` with the JSON object as its arguments |
+| HTTP | POST the same object to `/v1/audit_release` as `application/json` |
 
-Expect `verdict: pass` with a price warning. Inspect the verdict on every successful call. The PostgreSQL collector, streaming snapshot reader and journal writer run only from the CLI. Neither server reads caller-supplied paths or executes SQL.
+Expect `verdict: reject`. Both tables pass individually. The release fails because payments reference three missing order IDs. A successful HTTP or MCP call means the operation ran. Always inspect the verdict.
+
+For a single table use `audit` with [audit.json](../examples/wap/audit.json). This checks only orders. Expect `pass` with a price warning.
+
+The CLI, MCP and HTTP share [one catalog](../src/operations.rs). The PostgreSQL collector, streaming snapshot reader and journal writer run only from the CLI. Neither server reads caller-supplied paths or executes SQL.
+
+## Which operation should I call?
+
+| Goal | Operation | Read first |
+|---|---|---|
+| Understand one configured release | `release_brief` with `{}` | `verdict`, `reasons`, `next_action` |
+| Evaluate one draft or several related tables | `audit` or `audit_release` | `verdict`, `violations`, `holds` and any per-table warnings |
+| Find a shift in a numeric column | `compare` with two profiles | `largest_change`, row counts and missing values |
+| Learn when to investigate | `learn`, then `shadow` | `status` and `blockers` first, then the new decisions and checkpoint |
+| Plan who to notify | `alert_preview` | `events` lists proposed actions |
 
 ## MCP
 
-Configure a client to launch `sketchy mcp`. Replace the path with the absolute path to your executable. For a client that accepts a JSON server map, the entry looks like this.
+An MCP client can start Sketchy as a local process and call its tools over standard input and output. For a first session, let the agent explain just one release.
+
+### Give an agent one job
+
+For a client that accepts a JSON server map, replace both paths below with absolute paths on the machine that runs Sketchy.
 
 ```json
 {
   "mcpServers": {
     "sketchy": {
       "command": "/absolute/path/to/target/release/sketchy",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env": {
+        "SKETCHY_RELEASE": "/absolute/path/to/examples/wap/release.json",
+        "SKETCHY_TOOLS": "release_brief"
+      }
     }
   }
 }
 ```
 
-Set `SKETCHY_RELEASE` to an absolute path to a trusted multi-output release **request** before starting either server to enable [a compact read-only snapshot](release.md#let-an-agent-inspect-a-fixed-snapshot). Ask the agent to call `release_brief` with `{}` and explain the first blocker. The file stays local. Reasons, identifiers and warnings can reach the client.
+Ask your agent this question.
 
-### Give an agent one job
+> Call `release_brief` with `{}`. Which rule stopped publication? Which warning can wait? What should I check next?
 
-To expose only the release brief, add this `env` object alongside `args` in the client entry. Substitute an absolute path on the server.
+A useful answer would say that three distinct order IDs are missing, the price shift is only a warning, and you should check whether the order lookup covered all eligible orders before repairing the payments. The brief gives the number of missing IDs. It cannot tell you how many payments point to them. [Run the query](release.md#where-did-the-orphan-count-come-from) to find out.
 
-```json
-{
-  "env": {
-    "SKETCHY_RELEASE": "/absolute/path/to/examples/wap/release.json",
-    "SKETCHY_TOOLS": "release_brief"
-  }
-}
-```
+`SKETCHY_RELEASE` points to a trusted release **request**. At startup the server evaluates it once and keeps a [compact read-only summary](release.md#let-an-agent-inspect-a-fixed-snapshot). Restart for a new draft. The file stays local. Reasons, identifiers and warnings can reach the client.
 
-Both servers limit discovery **and calls** to the comma-separated names in `SKETCHY_TOOLS`. For a learning session try `learn,shadow,shadow_trial`. For a recovery review use `check_snapshots`. Empty, duplicate, unknown and unavailable names stop startup. Optional files for excluded tools stay unopened. Unset the variable for the full configured catalog.
+To use the general catalog instead, remove the entire `env` object. To restrict either server to selected tools, set `SKETCHY_TOOLS` to their comma-separated names. This limits discovery **and calls**. For a learning session try `learn,shadow,shadow_trial`. For a recovery review use `check_snapshots`. Empty, duplicate, unknown and unavailable names stop startup. Optional files for excluded tools stay unopened.
 
 This applies to one server process. It leaves the standalone CLI unchanged. A client that can edit the environment or run commands independently can launch a different server. Keep file permissions and publisher controls separate.
 
@@ -62,6 +83,9 @@ Run `target/release/sketchy serve 7070`. The API binds only to `127.0.0.1` and p
 set -o pipefail
 curl -sS --fail-with-body http://127.0.0.1:7070/health | jq
 curl -sS --fail-with-body http://127.0.0.1:7070/v1/tools | jq -r '.tools[].name'
+curl -sS --fail-with-body http://127.0.0.1:7070/v1/audit_release \
+  --header 'Content-Type: application/json' --data-binary @examples/wap/release.json |
+  jq '{verdict, violations}'
 curl -sS --fail-with-body http://127.0.0.1:7070/v1/profile \
   --header 'Content-Type: application/json' --data-binary @- <<'JSON'
 {
@@ -78,7 +102,7 @@ curl -sS --fail-with-body http://127.0.0.1:7070/v1/profile \
 JSON
 ```
 
-The response has bins `[0, 2, 0, 1]`, one null and one invalid value. The five rows are enough to describe a distribution. They are below this example's minimum support for training. The threshold here is illustrative.
+The release response should say `reject` with three missing IDs. The separate price profile has bins `[0, 2, 0, 1]`, one null and one invalid value. The five rows are enough to describe a distribution. They are below this example's minimum support for training. The threshold here is illustrative.
 
 `GET /health` reports process readiness and version. `GET /v1/tools` returns an object with a `tools` array including the input JSON Schemas. For each tool, send `POST /v1/{name}` with the arguments directly as a JSON object. Success returns the result directly. Inspect one schema locally with `target/release/sketchy tools NAME`.
 

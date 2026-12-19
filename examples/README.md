@@ -1,5 +1,13 @@
 # Sketchy examples
 
+| I want to… | Start here |
+|---|---|
+| Understand why two passing tables can fail together | [Read one decision from start to finish](../docs/how-it-works.md) |
+| Measure what changed between two CSVs | [Change one price](#compare-your-own-files) |
+| See what makes a job stop | [Try all three verdicts](#try-all-three-verdicts) |
+| Learn limits from earlier batches | [Fit and test on different days](../docs/learning.md) |
+| See who would get interrupted | [Preview the alert timeline](#decide-when-to-interrupt-someone) |
+
 Run these from the repository root in the same Bash or zsh session. The examples use local files and `jq` to show the parts of each result that matter. No database, credentials or running server required.
 
 ```sh
@@ -39,6 +47,45 @@ For a pipeline, use `gate` to stop on any non-pass. This [two-table release](wap
 Run the [dbt and PostgreSQL rehearsal](../integrations/pilot/README.md) to see the old data stay visible until a correction passes.
 
 [Review the release](../docs/release.md) to see which checks share an upstream input and how to catch a customer swap with warehouse SQL. [Diagnose subtler changes](../docs/diagnostics.md) with row relationships, PCA, embeddings and one combined review.
+
+## Compare your own files
+
+Start with two exports of the same numeric column. For example, compare two complete Mondays from the same store. You can do this without training a model or setting an alert threshold.
+
+Try this tiny example first. The price on line item 3 changes from 4 to 6. Run from the repository root after building Sketchy.
+
+```sh
+sk=./target/release/sketchy
+files=$(mktemp -d "${TMPDIR:-/tmp}/sketchy.XXXXXXXX")
+printf 'id,price\n1,2\n2,3\n3,4\n4,8\n5,100\n' > "$files/prior.csv"
+printf 'id,price\n1,2\n2,3\n3,6\n4,8\n5,100\n' > "$files/today.csv"
+
+# Reuse the example's price ranges. The comparison only measures differences.
+jq '.contract.fields[0].policy' examples/wap/audit.json > "$files/price.json"
+"$sk" compare "$files/price.json" "$files/prior.csv" "$files/today.csv" |
+  jq '{before: .reference.bins, after: .current.bins, largest_change}'
+```
+
+Read `[3, 1, 1]` as three prices under $5, one from $5 to under $100, and one at least $100. The second file gives `[2, 2, 1]`. One price crossed $5. The share below that boundary went from 3/5 to 2/5, so `delta_pp` is `-20`. With five rows, a single edit moves the result a lot.
+
+**For your actual CSVs**, change the paths, exact column header and boundaries below. Supply increasing numbers in the same units as your data. Run in the same shell as above.
+
+```sh
+before="$files/prior.csv"
+after="$files/today.csv"
+column=price
+cuts='[5,100]'
+"$sk" describe "$column" "$before" | jq '{valid, nulls, invalid, min, max, quantiles}'
+jq --arg col "$column" --argjson cuts "$cuts" '
+  .contract.fields[0].policy | .layout = {column:$col, cuts:$cuts}
+' examples/wap/audit.json > "$files/compare.json"
+"$sk" compare "$files/compare.json" "$before" "$after" |
+  jq '{reference, current, largest_change}'
+```
+
+Check the row counts and missing values before interpreting the change. The files need a UTF-8 CSV header. [See the quoting and missing-value rules](../docs/learning.md#from-a-csv-to-the-next-decision).
+
+`compare` looks at the selected values as a group. It ignores the ID column. Swap the prices on two orders and both counts stay identical. Use a [keyed comparison](../docs/release.md#reconcile-by-key) to check individual assignments. To learn whether the change is unusual for a Monday, [bring more history](../docs/learning.md#use-your-own-data).
 
 ## Measure price drift
 

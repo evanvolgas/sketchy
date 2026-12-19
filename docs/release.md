@@ -1,6 +1,16 @@
 # Review a release before publication
 
-A payment file passes its own checks. Orders pass too. The job reports three payment keys with no matching order. The release must stay private.
+Orders pass their checks. Payments pass too. Three order IDs in the payments file have no matching order. The release must stay private.
+
+New to this workflow? [Follow the rows, the price warning and the alert timeline](how-it-works.md). To run a check, pick the question you need answered.
+
+| Question | Command | What to use |
+|---|---|---|
+| What went wrong? | `brief` | Short list of reasons and a suggested next step |
+| Should the job stop? | `gate release` | Exit status and a full receipt for this version |
+| Is the old pass still usable? | `gate verify` | A fresh comparison with the publisher’s current requirements |
+
+A **receipt** is the saved result of a check. It identifies the data and rules evaluated. The **publisher** is the job that can make a new version visible to readers. Only the publisher can enforce the decision.
 
 Run these blocks in one Bash or zsh session from the repository root with Rust and `jq`. They use the [two-table fixture](../examples/wap/release.json). No database server is required. Both SQL examples use the sqlite3 command.
 
